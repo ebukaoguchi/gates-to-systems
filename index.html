@@ -15748,7 +15748,22 @@ window.BBKind = (function () {
           (level ? '<span class="ux-badge lvl-' + level + '">' + level[0].toUpperCase() + level.slice(1) + "</span>" : "") +
           '<span class="ux-badge">' + (TIME_BY_TYPE[type] || "≈10 min") + "</span>" +
           (visited.has(it.dataset.key) ? '<span class="ux-badge done">Done ✓</span>' : "") + "</span></span>";
-        card.addEventListener("click", () => { markVisited(it.dataset.key); it.click(); });
+        card.addEventListener("click", () => {
+          markVisited(it.dataset.key);
+          /* Nav fix (2026-11-29): a bare it.click() left the reader at the
+             top of the page. The item's go() switches the view, and the
+             switch itself scrolls to 0; the one early scroll the item then
+             schedules is lost while the switched view is still rendering,
+             and some items (e.g. the breadboard stage) schedule none at
+             all. Route through the deep-link opener instead (Round W,
+             window.__fgsW.open — the path "Copy link" URLs already use):
+             it clicks the same item, captures the target its go() chose,
+             and scrolls that card into view once the view has settled.
+             Fall back to the bare click if the opener is missing or does
+             not know the key. */
+          if (window.__fgsW && window.__fgsW.open && window.__fgsW.open(it.dataset.key)) return;
+          it.click();
+        });
         cards.push(card);
       });
       if (!cards.length && !lazy) return;
@@ -20113,7 +20128,11 @@ table.tt tr.mu-cur td{background:var(--amber-soft);font-weight:700}
     const proto = Element.prototype;
     const origSIV = proto.scrollIntoView;
     try {
-      proto.scrollIntoView = function (o) { target = this; return origSIV.call(this, o); };
+      /* capture the scroll target the item's go() chooses — but never a
+         sticky-bar element: the scroll-spy scrolls the current module
+         chip on every menu click, and capturing it would land the
+         reader back at the top (nav fix, 2026-11-29) */
+      proto.scrollIntoView = function (o) { if (!this.closest || !this.closest("#uxSticky")) target = this; return origSIV.call(this, o); };
     } catch (e) {}
     item.click();
     setTimeout(() => { try { proto.scrollIntoView = origSIV; } catch (e) {} }, 1300);
@@ -36146,3 +36165,586 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
 .aw-cmp th,.aw-cmp td{border:1px solid var(--border);padding:5px 10px;text-align:left}
 .aw-cmp th{background:var(--surface)}
 </style>
+<script>
+"use strict";
+/* ================================================================
+   ROUND AX — three new labs:
+   1) test-and-set — "Test-and-set — the lock is a bus cycle"
+      (Operating Systems). The race lab (os-race) fixes two
+      threads with "a lock", and the bus arbitration lab shares
+      the bus between masters; this lab is the hardware primitive
+      under both. Two CPUs run the same tiny program against one
+      shared lock word on the bus. With the lock taken by a
+      separate LOAD and STORE, the interleaving A-loads, B-loads,
+      A-stores, B-stores puts both CPUs in the critical section
+      and the shared counter loses an update. With a hardware
+      test-and-set — read the lock and write 1 in one indivisible
+      bus cycle — the same stepping cannot. Verified at load by
+      exploring the whole interleaving state space of the two
+      step machines (BFS): the broken lock reaches a both-inside
+      state and a finished counter of 1; the atomic lock never
+      reaches both-inside and every finished run counts 2.
+   2) pwm-gen — "PWM generator — a counter, a comparator, an
+      average" (Logic & Circuits). PWM built from the parts the
+      site already teaches: an 8-bit free-running counter and a
+      digital comparator. The output is high while the counter is
+      below the compare value D, so the duty cycle is D/256 and
+      the average voltage is 5 V * D/256 — which is all
+      analogWrite(v) sets on the Arduino PWM-dimmer project.
+      Verified at load for every D in 0..255: the simulated
+      period has exactly D high counts and the measured average
+      equals the model's 5*D/256.
+   3) decoupling-cap — "Decoupling capacitor — the rail that
+      dips when everything switches" (Logic & Circuits). A
+      stated, simple model, every figure derived in the lab:
+      each output that switches moves q = C_load * V = 4 pF * 5 V
+      = 20 pC; K outputs switching together move Q = K*q in one
+      gate delay (10 ns, the site's timing model), a spike of
+      I = Q/t; through the supply leads' inductance L = 100 nH
+      the rail droops by L * (di/dt) with di/dt ~= I/t. A 100 nF
+      capacitor at the chip supplies the same charge locally and
+      the droop becomes Q/C. At the default K = 40 (about what
+      the breadboard CPU switches on an edge): 0.80 V of droop
+      without the capacitor, 8 mV with it. Verified at load
+      against the model functions the display itself uses.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundAX() {
+  const $AX = id => document.getElementById(id);
+  function jumpAX(id) { const el = id && $AX(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyAX(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function fbSetAX(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsAX(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const GD = (window.LAB && window.LAB.GATE_DELAYS) || { AND: 10, OR: 10, NOT: 10 };
+
+  /* ================================================================
+     1) TEST-AND-SET — the model. Two step machines, one lock.
+     ================================================================ */
+  function tasNew() {
+    return { lock: 0, counter: 0, cpus: [{ pc: 0, reg: 0, inside: false, done: false }, { pc: 0, reg: 0, inside: false, done: false }] };
+  }
+  const TAS_STEPS_ATOMIC = [
+    "TAS: r ← lock and lock ← 1, in one indivisible bus cycle",
+    "TEST r: if r was 1, spin and try the TAS again",
+    "LOAD r ← counter  (critical section)",
+    "STORE counter ← r + 1  (critical section)",
+    "STORE lock ← 0  (release)",
+    "finished"
+  ];
+  const TAS_STEPS_PLAIN = [
+    "LOAD r ← lock",
+    "STORE lock ← 1",
+    "TEST r: if r was 1, spin back to the LOAD",
+    "LOAD r ← counter  (critical section)",
+    "STORE counter ← r + 1  (critical section)",
+    "STORE lock ← 0  (release)",
+    "finished"
+  ];
+  function tasStep(S, i, atomic) {
+    const c = S.cpus[i];
+    if (c.done) return;
+    if (atomic) {
+      if (c.pc === 0) { c.reg = S.lock; S.lock = 1; c.pc = 1; }
+      else if (c.pc === 1) { if (c.reg === 1) c.pc = 0; else { c.pc = 2; c.inside = true; } }
+      else if (c.pc === 2) { c.reg = S.counter; c.pc = 3; }
+      else if (c.pc === 3) { S.counter = c.reg + 1; c.pc = 4; }
+      else if (c.pc === 4) { S.lock = 0; c.inside = false; c.done = true; c.pc = 5; }
+    } else {
+      if (c.pc === 0) { c.reg = S.lock; c.pc = 1; }
+      else if (c.pc === 1) { S.lock = 1; c.pc = 2; }
+      else if (c.pc === 2) { if (c.reg === 1) c.pc = 0; else { c.pc = 3; c.inside = true; } }
+      else if (c.pc === 3) { c.reg = S.counter; c.pc = 4; }
+      else if (c.pc === 4) { S.counter = c.reg + 1; c.pc = 5; }
+      else if (c.pc === 5) { S.lock = 0; c.inside = false; c.done = true; c.pc = 6; }
+    }
+  }
+  function tasExplore(atomic) {
+    const keyOf = S => [S.lock, S.counter,
+      S.cpus[0].pc, S.cpus[0].reg, S.cpus[0].inside ? 1 : 0, S.cpus[0].done ? 1 : 0,
+      S.cpus[1].pc, S.cpus[1].reg, S.cpus[1].inside ? 1 : 0, S.cpus[1].done ? 1 : 0].join(",");
+    const start = tasNew();
+    const seen = new Set([keyOf(start)]);
+    const queue = [start];
+    let bothInside = false;
+    const terminalCounters = new Set();
+    while (queue.length) {
+      const S = queue.shift();
+      if (S.cpus[0].inside && S.cpus[1].inside) bothInside = true;
+      if (S.cpus[0].done && S.cpus[1].done) { terminalCounters.add(S.counter); continue; }
+      for (let i = 0; i < 2; i++) {
+        if (S.cpus[i].done) continue;
+        const T = JSON.parse(JSON.stringify(S));
+        tasStep(T, i, atomic);
+        const k = keyOf(T);
+        if (!seen.has(k)) { seen.add(k); queue.push(T); }
+      }
+    }
+    return { bothInside, terminalCounters, states: seen.size };
+  }
+  function tasVerify() {
+    const a = tasExplore(true);
+    const p = tasExplore(false);
+    const atomicOk = !a.bothInside && a.terminalCounters.size === 1 && a.terminalCounters.has(2);
+    const plainBroken = p.bothInside && p.terminalCounters.has(1) && p.terminalCounters.has(2);
+    return { atomicOk, plainBroken, atomicStates: a.states, plainStates: p.states,
+             atomicBothInside: a.bothInside, plainBothInside: p.bothInside,
+             pass: atomicOk && plainBroken };
+  }
+  const TAS_V = tasVerify();
+
+  /* ================================================================
+     2) PWM GENERATOR — the model. Counter + comparator.
+     ================================================================ */
+  const PWM_BITS = 256, PWM_VCC = 5, PWM_CLOCK_HZ = 256000; /* one period = 256 counts = 1 ms, so the PWM runs at 1 kHz */
+  function pwmOut(counter, d) { return counter < d ? 1 : 0; }
+  function pwmPeriod(d) {
+    let high = 0;
+    for (let c = 0; c < PWM_BITS; c++) high += pwmOut(c, d);
+    return { high, duty: high / PWM_BITS, vavg: PWM_VCC * high / PWM_BITS };
+  }
+  function pwmVerify() {
+    let countsOk = true, avgOk = true, monoOk = true, prev = -1;
+    for (let d = 0; d <= 255; d++) {
+      const p = pwmPeriod(d);
+      if (p.high !== d) countsOk = false;
+      if (Math.abs(p.vavg - PWM_VCC * d / PWM_BITS) > 1e-12) avgOk = false;
+      if (!(p.vavg > prev)) monoOk = false;
+      prev = p.vavg;
+    }
+    const p64 = pwmPeriod(64);
+    const quarterOk = p64.duty === 0.25 && p64.vavg === 1.25;
+    const endsOk = pwmPeriod(0).vavg === 0 && Math.abs(pwmPeriod(255).vavg - 4.98046875) < 1e-12;
+    return { countsOk, avgOk, monoOk, quarterOk, endsOk, pass: countsOk && avgOk && monoOk && quarterOk && endsOk };
+  }
+  const PWM_V = pwmVerify();
+
+  /* ================================================================
+     3) DECOUPLING CAPACITOR — the model.
+     q per switching output = C_load * V = 4 pF * 5 V = 20 pC.
+     The switching time is one gate delay from the site's timing
+     model. L = 100 nH of supply-lead inductance (stated).
+     ================================================================ */
+  const DC_VCC = 5, DC_Q_PC = 20, DC_L_NH = 100, DC_C_NF = 100, DC_GLITCH = 4.5;
+  const DC_TSW_NS = GD.AND || 10;
+  function dcModel(k, withCap) {
+    const qPc = k * DC_Q_PC;                       /* total spike charge, pC */
+    const iA = qPc * 1e-12 / (DC_TSW_NS * 1e-9);   /* spike current, A */
+    const didt = iA / (DC_TSW_NS * 1e-9);          /* A/s, ramping over the switching time */
+    const droopNoCap = DC_L_NH * 1e-9 * didt;      /* V = L * di/dt */
+    const droopCap = qPc * 1e-12 / (DC_C_NF * 1e-9); /* V = Q / C */
+    const droop = withCap ? droopCap : droopNoCap;
+    return { k, qPc, iA, didt, droopNoCap, droopCap, droop, railMin: DC_VCC - droop };
+  }
+  function dcVerify() {
+    const m40 = dcModel(40, false), m40c = dcModel(40, true);
+    const baseOk = Math.abs(m40.droop - 0.8) < 1e-9 && Math.abs(m40c.droop - 0.008) < 1e-12;
+    const chainOk = m40.qPc === 800 && Math.abs(m40.iA - 0.08) < 1e-12 && DC_TSW_NS === 10;
+    let monoOk = true, capWinsOk = true, prev = -1;
+    for (let k = 4; k <= 64; k += 4) {
+      const a = dcModel(k, false), b = dcModel(k, true);
+      if (!(a.droop > prev)) monoOk = false;
+      prev = a.droop;
+      if (!(b.droop < a.droop)) capWinsOk = false;
+    }
+    const ruleOk = m40.railMin < DC_GLITCH && m40c.railMin > DC_GLITCH;
+    return { baseOk, chainOk, monoOk, capWinsOk, ruleOk, droop40: m40.droop, droop40Cap: m40c.droop,
+             pass: baseOk && chainOk && monoOk && capWinsOk && ruleOk };
+  }
+  const DC_V = dcVerify();
+
+  window.__testAndSet = { newState: tasNew, step: tasStep, explore: tasExplore, verify: tasVerify, stepsAtomic: TAS_STEPS_ATOMIC, stepsPlain: TAS_STEPS_PLAIN };
+  window.__pwmGen = { out: pwmOut, period: pwmPeriod, verify: pwmVerify, bits: PWM_BITS, vcc: PWM_VCC, clockHz: PWM_CLOCK_HZ };
+  window.__decoupling = { model: dcModel, verify: dcVerify, tswNs: DC_TSW_NS, glitchV: DC_GLITCH };
+  try {
+    window.__testAndSetCheck = TAS_V;
+    window.__pwmGenCheck = PWM_V;
+    window.__decouplingCheck = DC_V;
+    window.__roundAXSelfTest = { tas: TAS_V, pwm: PWM_V, decap: DC_V };
+    const bad = Object.keys(window.__roundAXSelfTest).filter(k => !window.__roundAXSelfTest[k].pass);
+    if (bad.length && window.console) console.warn("[Round AX self-test] failures:", bad);
+  } catch (e) { window.__roundAXSelfTest = { error: String(e && e.message || e) }; }
+
+  /* ================================================================
+     1) TEST-AND-SET — the card (Operating Systems, after the race).
+     ================================================================ */
+  const tas = { atomic: false, answered: false, S: tasNew(), running: false, timer: null, turn: 0 };
+  const tasSec = document.createElement("section");
+  tasSec.className = "card stage-card"; tasSec.id = "tasCard"; tasSec.style.marginTop = "16px";
+  tasSec.innerHTML =
+    "<h2>Test-and-set — the lock is a bus cycle</h2>" +
+    '<p class="what">The race lab ends with "fix it with a lock", and this lab asks what a lock physically is. Two CPUs share one bus and one memory word, the lock. Each runs the same tiny program: take the lock, increment the shared counter inside the critical section, release. Taken with ordinary instructions, taking the lock is itself two steps: LOAD the lock into a register, then STORE 1. Nothing stops the other CPU loading in between, and if both load 0, both believe the lock is theirs. A hardware <b>test-and-set</b> removes the gap: one indivisible bus cycle reads the lock and writes 1, with the bus held for the whole read-modify-write, so no second master can slip a load into the middle. Step the two CPUs yourself, in any order, both ways: the program is identical, only the lock instruction changes.</p>' +
+    '<div class="share-row"><button type="button" class="btn" id="ax-tas-mode">Lock instruction: separate LOAD + STORE</button>' +
+    '<button type="button" class="btn" id="ax-tas-stepa">Step CPU A ▸</button>' +
+    '<button type="button" class="btn" id="ax-tas-stepb">Step CPU B ▸</button>' +
+    '<button type="button" class="btn primary" id="ax-tas-auto">Auto-run the race ▸</button>' +
+    '<button type="button" class="btn" id="ax-tas-reset">Reset</button></div>' +
+    '<div class="ax-cpus"><div class="ax-cpu" id="ax-tas-cpua"></div><div class="ax-cpu" id="ax-tas-cpub"></div></div>' +
+    '<div class="seq-state" id="ax-tas-state" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ax-tas-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ax-tas-q"></span><span id="ax-tas-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ax-tas-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-taslink="race">The race this fixes — two threads, one counter →</button>' +
+    '<button type="button" class="btn" data-taslink="arb">Who may use the bus at all — bus arbitration →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: test-and-set is an atomic read-modify-write: it returns the old value of the lock word and sets it to 1 as one uninterruptible operation, which is exactly the indivisibility mutual exclusion needs and ordinary loads and stores do not give. Real machines provide it as a bus-locked cycle or a cache-coherent atomic (x86 LOCK XCHG, ARM load-exclusive/store-exclusive pairs building the same idea), and operating systems build spinlocks, then mutexes and semaphores, on top of it. Spinning wastes the CPU while it waits, which is why this primitive lives under the OS, not in user code.</p>';
+  const raceElAX = $AX("raceCard");
+  if (raceElAX && raceElAX.parentNode) raceElAX.parentNode.insertBefore(tasSec, raceElAX.nextSibling);
+  else { const osSec = $AX("sysOs"); if (osSec) osSec.appendChild(tasSec); }
+  tasSec.querySelector("[data-taslink='race']").addEventListener("click", () => { if (!clickMenuKeyAX("os-race")) jumpAX("tasCard"); });
+  tasSec.querySelector("[data-taslink='arb']").addEventListener("click", () => { if (!clickMenuKeyAX("lab-bus-arb")) jumpAX("tasCard"); });
+  function tasStop() {
+    if (tas.timer) { clearInterval(tas.timer); tas.timer = null; }
+    tas.running = false;
+    tasSec.querySelector("#ax-tas-auto").textContent = "Auto-run the race ▸";
+  }
+  function tasRender() {
+    const steps = tas.atomic ? TAS_STEPS_ATOMIC : TAS_STEPS_PLAIN;
+    ["ax-tas-cpua", "ax-tas-cpub"].forEach((id, i) => {
+      const c = tas.S.cpus[i], el = tasSec.querySelector("#" + id);
+      el.classList.toggle("in", c.inside);
+      const status = c.done ? "finished" : c.inside ? "IN THE CRITICAL SECTION" : (steps[c.pc].indexOf("TEST") === 0 && c.pc > 0 ? "trying to enter" : "running");
+      el.innerHTML = '<div class="av-biglab">CPU ' + (i === 0 ? "A" : "B") + "</div>" +
+        '<div style="margin-top:4px">Next step: <b>' + steps[c.pc] + "</b></div>" +
+        '<div style="margin-top:2px">register r = ' + c.reg + " · " + status + "</div>";
+    });
+    const S = tas.S;
+    let msg = "Shared over the bus: lock = " + S.lock + " · counter = " + S.counter + " (two increments owed, so a correct run ends at 2).";
+    if (S.cpus[0].inside && S.cpus[1].inside) msg += " Both CPUs are inside the critical section at once: the lock has failed, and the counter is about to lose an update.";
+    else if (S.cpus[0].done && S.cpus[1].done) msg += S.counter === 2
+      ? " Both finished: counter = 2, every increment landed."
+      : " Both finished, but counter = " + S.counter + ": one increment overwrote the other. A lost update, produced by the lock itself.";
+    tasSec.querySelector("#ax-tas-state").textContent = msg;
+    tasSec.querySelector("#ax-tas-state").style.color = (S.cpus[0].inside && S.cpus[1].inside) || (S.cpus[0].done && S.cpus[1].done && S.counter !== 2) ? "var(--red)" : "";
+  }
+  function tasReset() { tasStop(); tas.S = tasNew(); tas.turn = 0; tasRender(); }
+  tasSec.querySelector("#ax-tas-stepa").addEventListener("click", () => { tasStep(tas.S, 0, tas.atomic); tasRender(); });
+  tasSec.querySelector("#ax-tas-stepb").addEventListener("click", () => { tasStep(tas.S, 1, tas.atomic); tasRender(); });
+  tasSec.querySelector("#ax-tas-reset").addEventListener("click", tasReset);
+  tasSec.querySelector("#ax-tas-mode").addEventListener("click", e => {
+    tas.atomic = !tas.atomic;
+    e.target.textContent = tas.atomic ? "Lock instruction: hardware test-and-set (one bus cycle)" : "Lock instruction: separate LOAD + STORE";
+    tasReset();
+  });
+  tasSec.querySelector("#ax-tas-auto").addEventListener("click", () => {
+    if (tas.running) { tasStop(); return; }
+    if (tas.S.cpus[0].done && tas.S.cpus[1].done) tasReset();
+    tas.running = true;
+    tasSec.querySelector("#ax-tas-auto").textContent = "Pause";
+    tas.timer = setInterval(() => {
+      let i = tas.turn % 2; tas.turn++;
+      if (tas.S.cpus[i].done) i = 1 - i;
+      if (tas.S.cpus[0].done && tas.S.cpus[1].done) { tasStop(); tasRender(); return; }
+      tasStep(tas.S, i, tas.atomic);
+      tasRender();
+      if (tas.S.cpus[0].done && tas.S.cpus[1].done) tasStop();
+    }, 480);
+  });
+  (function tasQuestion() {
+    tas.answered = false;
+    ["ax-tas-stepa", "ax-tas-stepb", "ax-tas-auto"].forEach(id => { tasSec.querySelector("#" + id).disabled = true; });
+    const correct = "0 — and both CPUs go on to enter the critical section together";
+    const opts = ["1 — A's load has already reserved the lock", correct, "Nothing: the bus arbiter holds B's load until A's lock attempt finishes", "An error: two masters may not read the same word"];
+    tasSec.querySelector("#ax-tas-q").textContent = "Predict first: the lock is taken with a separate LOAD and STORE. CPU A loads the lock and reads 0. Before A stores anything, CPU B loads the lock too. What does B read, and what follows?";
+    optBtnsAX(tasSec.querySelector("#ax-tas-opts"), opts, i => {
+      tas.answered = true;
+      ["ax-tas-stepa", "ax-tas-stepb", "ax-tas-auto"].forEach(id => { tasSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAX(tasSec.querySelector("#ax-tas-fb"), right, right
+        ? "0: B's load reads the same untouched lock word, both registers hold 0, both TESTs pass, and both CPUs walk in. Step it: A step, B step, and keep alternating. Then switch the lock instruction to test-and-set and try to force the same thing: you cannot."
+        : "B reads 0: A's load changed nothing in memory, so both registers hold 0 and both CPUs enter. That gap between loading and storing is the whole problem, and test-and-set exists to close it. Controls unlocked anyway.");
+      tasRender();
+    });
+  })();
+  tasSec.querySelector("#ax-tas-verify").textContent = "Self-test at load: the whole interleaving space of the two step machines is explored (" + TAS_V.plainStates + " states for the separate LOAD + STORE lock, " + TAS_V.atomicStates + " for test-and-set). The plain lock reaches a state with both CPUs inside and can finish with counter = 1; the test-and-set lock never lets both in and every finished run ends at counter = 2 (window.__testAndSetCheck).";
+  tasRender();
+
+  /* ================================================================
+     2) PWM GENERATOR — the card (Logic & Circuits, after PS/2).
+     ================================================================ */
+  const pwm = { d: 64, answered: false, running: false, timer: null, cursor: null };
+  const pwmSec = document.createElement("section");
+  pwmSec.className = "card stage-card"; pwmSec.id = "pwmCard"; pwmSec.style.marginTop = "16px";
+  pwmSec.innerHTML =
+    "<h2>PWM generator — a counter, a comparator, an average</h2>" +
+    '<p class="what">The Arduino PWM-dimmer project says analogWrite "chops" the voltage, and this lab builds the chopper from parts already on this site: a free-running 8-bit counter (0, 1, 2, … 255, back to 0) and one digital comparator. The output is HIGH while the counter is below the compare value D, LOW the rest of the period. That is the whole of pulse-width modulation: the <b>duty cycle</b> is D/256 of the period, and anything too slow to follow the switching (an LED and an eye, a motor, a cheap voltmeter) responds to the average, 5 V × D/256. analogWrite(9, v) does nothing more than load v into the compare register: the sketch never sees the counter at all. In this lab the timer clock is 256 kHz, so one 256-count period is 1 ms and the PWM runs at 1 kHz.</p>' +
+    '<div class="share-row"><span class="av-biglab">Compare value D (the analogWrite value)</span>' +
+    '<input type="range" id="ax-pwm-slider" min="0" max="255" step="1" value="64" style="flex:1;min-width:180px">' +
+    '<span class="av-bigbits" id="ax-pwm-dval"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn primary" id="ax-pwm-play">Run the counter ▸</button>' +
+    '<button type="button" class="btn" id="ax-pwm-reset">Reset view</button></div>' +
+    '<div class="schematic-box"><svg id="ax-pwm-svg" viewBox="0 0 920 300" role="img" aria-label="Scope: two PWM periods, the counter ramp, and the compare level" style="display:block;width:100%;height:auto"></svg></div>' +
+    '<div class="seq-state" id="ax-pwm-state" style="margin-top:8px" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ax-pwm-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ax-pwm-q"></span><span id="ax-pwm-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ax-pwm-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-pwmlink="scope">See PWM on the bench oscilloscope tool →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: for a counter of modulus N and compare value D, duty = D/N and V<sub>avg</sub> = V<sub>CC</sub> · D/N, exactly, because the waveform is a two-level signal and the average is the duty-weighted mean. Two honest footnotes: the Arduino core special-cases analogWrite 0 and 255 to fully off and fully on, where the bare timer would give 255/256 at D = 255; and the Uno\'s default PWM frequency is about 490 Hz on most pins (980 Hz on two), set by its timer prescaler. The compare-value arithmetic this lab teaches is identical either way.</p>';
+  const p2ElAX = $AX("ps2Card");
+  if (p2ElAX && p2ElAX.parentNode) p2ElAX.parentNode.insertBefore(pwmSec, p2ElAX.nextSibling);
+  else { const cv = $AX("circuitsView"); if (cv) cv.appendChild(pwmSec); }
+  pwmSec.querySelector("[data-pwmlink]").addEventListener("click", () => { if (!clickMenuKeyAX("adv-scope")) jumpAX("pwmCard"); });
+  const PWM_X0 = 46, PWM_X1 = 902;
+  function pwmDraw() {
+    const X = f => PWM_X0 + f * (PWM_X1 - PWM_X0); /* f in [0,2): two periods */
+    const YOUT = o => 96 - o * 56, YCNT = c => 262 - (c / 255) * 92;
+    let s = "";
+    s += '<text class="net-label strong" x="' + PWM_X0 + '" y="22">OUT — high while counter &lt; D</text>';
+    s += '<text class="net-label strong" x="' + PWM_X0 + '" y="140">COUNTER — 0 to 255, twice</text>';
+    let pout = "", pcnt = "";
+    for (let i = 0; i <= 512; i++) {
+      const f = i / 256, c = i % 256;
+      pout += (i === 0 ? "M" : "L") + X(f).toFixed(1) + " " + YOUT(pwmOut(c, pwm.d)) + " ";
+      pcnt += (i === 0 ? "M" : "L") + X(f).toFixed(1) + " " + YCNT(c).toFixed(1) + " ";
+    }
+    s += '<path d="' + pout + '" fill="none" stroke="var(--amber)" stroke-width="2"/>';
+    s += '<path d="' + pcnt + '" fill="none" stroke="var(--text)" stroke-width="1.4"/>';
+    const yd = YCNT(pwm.d);
+    s += '<line x1="' + PWM_X0 + '" y1="' + yd + '" x2="' + PWM_X1 + '" y2="' + yd + '" stroke="var(--amber)" stroke-width="1.2" stroke-dasharray="7 4"/>' +
+      '<text class="net-label strong" x="' + (PWM_X1 - 4) + '" y="' + (yd - 5) + '" text-anchor="end">compare level D = ' + pwm.d + "</text>";
+    s += '<text class="net-label" x="' + PWM_X0 + '" y="292">one period = 256 counts = 1 ms at the lab\'s 256 kHz timer clock</text>';
+    if (pwm.cursor !== null) {
+      const f = pwm.cursor, c = Math.floor(f * 256) % 256, cx = X(f);
+      s += '<line x1="' + cx + '" y1="28" x2="' + cx + '" y2="266" stroke="var(--red)" stroke-width="1.4"/>' +
+        '<circle cx="' + cx + '" cy="' + YOUT(pwmOut(c, pwm.d)) + '" r="4" fill="var(--red)"/>' +
+        '<circle cx="' + cx + '" cy="' + YCNT(c) + '" r="4" fill="var(--red)"/>';
+    }
+    pwmSec.querySelector("#ax-pwm-svg").innerHTML = s;
+  }
+  function pwmRender() {
+    const p = pwmPeriod(pwm.d);
+    pwmSec.querySelector("#ax-pwm-dval").textContent = "D = " + pwm.d;
+    let msg = "analogWrite value " + pwm.d + ": the output is high for " + p.high + " of 256 counts, duty cycle " + (p.duty * 100).toFixed(1) + "%, average voltage " + p.vavg.toFixed(2) + " V. An LED on this pin glows at about " + Math.round(p.duty * 100) + "% of full brightness; the pin itself is never at " + p.vavg.toFixed(2) + " V, it is at 5 V or 0 V.";
+    if (pwm.cursor !== null) {
+      const c = Math.floor(pwm.cursor * 256) % 256;
+      msg += " At the cursor the counter is " + c + ", which is " + (c < pwm.d ? "below" : "at or above") + " D, so the output is " + (pwmOut(c, pwm.d) ? "HIGH" : "LOW") + ".";
+    }
+    pwmSec.querySelector("#ax-pwm-state").textContent = msg;
+    pwmDraw();
+  }
+  function pwmStop() {
+    if (pwm.timer) { clearInterval(pwm.timer); pwm.timer = null; }
+    pwm.running = false;
+    pwmSec.querySelector("#ax-pwm-play").textContent = "Run the counter ▸";
+  }
+  pwmSec.querySelector("#ax-pwm-play").addEventListener("click", () => {
+    if (pwm.running) { pwmStop(); pwmRender(); return; }
+    pwm.running = true; if (pwm.cursor === null) pwm.cursor = 0;
+    pwmSec.querySelector("#ax-pwm-play").textContent = "Pause";
+    pwm.timer = setInterval(() => {
+      pwm.cursor += 0.02;
+      if (pwm.cursor >= 2) pwm.cursor = 0;
+      pwmRender();
+    }, 30);
+    pwmRender();
+  });
+  pwmSec.querySelector("#ax-pwm-reset").addEventListener("click", () => { pwmStop(); pwm.cursor = null; pwmRender(); });
+  pwmSec.querySelector("#ax-pwm-slider").addEventListener("input", e => { pwm.d = parseInt(e.target.value, 10) || 0; pwmRender(); });
+  (function pwmQuestion() {
+    pwm.answered = false;
+    pwmSec.querySelector("#ax-pwm-slider").disabled = true;
+    pwmSec.querySelector("#ax-pwm-play").disabled = true;
+    const correct = "About 1.25 V: the pin is fully on for a quarter of the time";
+    const opts = ["5 V: a digital pin is at 5 V whenever the meter looks", "2.5 V: halfway, because 64 is a middling value", correct, "0 V: the pin is off more than it is on, so it reads as off"];
+    pwmSec.querySelector("#ax-pwm-q").textContent = "Predict first: analogWrite(9, 64) drives an LED on a 5 V pin. A voltmeter far too slow to follow the switching is put on the pin. What does it read?";
+    optBtnsAX(pwmSec.querySelector("#ax-pwm-opts"), opts, i => {
+      pwm.answered = true;
+      pwmSec.querySelector("#ax-pwm-slider").disabled = false;
+      pwmSec.querySelector("#ax-pwm-play").disabled = false;
+      const right = opts[i] === correct;
+      fbSetAX(pwmSec.querySelector("#ax-pwm-fb"), right, right
+        ? "1.25 V: duty = 64/256 = 25%, and the average of a two-level waveform is 5 V × 25%. The slider is unlocked: 128 gives 2.50 V, 255 gives 4.98 V, and the pin is at 5 V or 0 V at every instant in between."
+        : "About 1.25 V: the meter averages, duty = 64/256 = 25%, and 25% of 5 V is 1.25 V. The pin itself only ever sits at 5 V or 0 V. Controls unlocked anyway.");
+      pwmRender();
+    });
+  })();
+  pwmSec.querySelector("#ax-pwm-verify").textContent = "Self-test at load: for every compare value D from 0 to 255, the simulated period has exactly D high counts, the measured average equals 5 × D/256 exactly, and the average rises strictly with D; D = 64 gives duty 25% and 1.25 V (window.__pwmGenCheck).";
+  pwmRender();
+
+  /* ================================================================
+     3) DECOUPLING CAPACITOR — the card (Logic & Circuits).
+     ================================================================ */
+  const dc = { k: 40, cap: false, answered: false, running: false, timer: null, cursor: null };
+  const dcSec = document.createElement("section");
+  dcSec.className = "card stage-card"; dcSec.id = "decapCard"; dcSec.style.marginTop = "16px";
+  dcSec.innerHTML =
+    "<h2>Decoupling capacitor — the rail that dips when everything switches</h2>" +
+    '<p class="what">Every output that switches has to charge or discharge the wiring and inputs it drives, and it takes that charge from the power rail, all at once, in about one gate delay. One gate is nothing. A board is not one gate: the breadboard CPU on this site switches roughly forty outputs on a single clock edge. The charge has to arrive through the supply leads, and leads have inductance, which resists exactly this: a current that tries to change fast. So the rail at the chip dips, briefly, on every busy edge, and a board whose rail dips far enough misbehaves in ways that look like logic faults: extra clock edges, corrupted counts. The cure is the small ceramic capacitor soldered beside every chip on a real board: 100 nF across the rails, close enough to supply the spike charge itself, so the leads only have to refill it between edges. The model below is stated in full: each switching output moves q = 4 pF × 5 V = 20 pC (its load capacitance charged to the rail), the switching time is one gate delay, ' + DC_TSW_NS + ' ns in the site\'s timing model, and the leads are L = 100 nH.</p>' +
+    '<div class="share-row"><button type="button" class="btn" id="ax-dc-cap">Decoupling capacitor: none fitted</button>' +
+    '<span class="av-biglab">Outputs switching on one edge</span>' +
+    '<input type="range" id="ax-dc-slider" min="4" max="64" step="4" value="40" style="flex:1;min-width:160px">' +
+    '<span class="av-bigbits" id="ax-dc-kval"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn primary" id="ax-dc-play">Sweep the edges ▸</button>' +
+    '<button type="button" class="btn" id="ax-dc-reset">Reset view</button></div>' +
+    '<div class="schematic-box"><svg id="ax-dc-svg" viewBox="0 0 920 300" role="img" aria-label="Scope: the 5 volt rail dipping at two clock edges, with and without a decoupling capacitor" style="display:block;width:100%;height:auto"></svg></div>' +
+    '<div class="seq-state" id="ax-dc-state" style="margin-top:8px" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ax-dc-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ax-dc-q"></span><span id="ax-dc-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ax-dc-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-dclink="cpu">The board that switches forty outputs at once — the breadboard CPU →</button>' +
+    '<button type="button" class="btn" data-dclink="schmitt">Noise on a signal line, cured by thresholds — the Schmitt trigger →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the dip without a local capacitor is ΔV = L · di/dt across the supply-lead inductance; with the capacitor it is ΔV = Q/C, the spike charge drawn from the capacitor\'s stored charge, and the design rule is to make Q/C small and L · di/dt somebody else\'s problem by keeping the capacitor\'s own loop short. The same effect on the return path is ground bounce. Real boards pair the 100 nF ceramic at each chip with a bulk electrolytic (10–100 µF) where power enters, because the ceramic alone cannot hold the rail through slower, larger current changes.</p>';
+  if (pwmSec.parentNode) pwmSec.parentNode.insertBefore(dcSec, pwmSec.nextSibling);
+  else { const cv2 = $AX("circuitsView"); if (cv2) cv2.appendChild(dcSec); }
+  dcSec.querySelector("[data-dclink='cpu']").addEventListener("click", () => { if (!clickMenuKeyAX("bb-cpu")) jumpAX("decapCard"); });
+  dcSec.querySelector("[data-dclink='schmitt']").addEventListener("click", () => { if (!clickMenuKeyAX("schmitt-trigger")) jumpAX("decapCard"); });
+  const DC_X0 = 46, DC_X1 = 902, DC_EDGES = [25, 75];
+  function dcRailAt(tNs, droop) {
+    let dip = 0;
+    DC_EDGES.forEach(e => { const x = Math.abs(tNs - e) / 12; if (x < 1) dip = Math.max(dip, 1 - x); });
+    return DC_VCC - droop * dip;
+  }
+  function dcDraw() {
+    const X = t => DC_X0 + t / 100 * (DC_X1 - DC_X0);
+    const Y = v => 40 + (5.3 - v) / (5.3 - 3.4) * 220;
+    const m = dcModel(dc.k, dc.cap);
+    let s = "";
+    for (let v = 3.5; v <= 5.01; v += 0.5) {
+      s += '<line x1="' + DC_X0 + '" y1="' + Y(v) + '" x2="' + DC_X1 + '" y2="' + Y(v) + '" stroke="var(--line2)" stroke-dasharray="2 4"/>' +
+        '<text class="net-label" x="' + (DC_X0 - 6) + '" y="' + (Y(v) + 4) + '" text-anchor="end">' + v.toFixed(1) + " V</text>";
+    }
+    s += '<line x1="' + DC_X0 + '" y1="' + Y(DC_GLITCH) + '" x2="' + DC_X1 + '" y2="' + Y(DC_GLITCH) + '" stroke="var(--red)" stroke-width="1.2" stroke-dasharray="7 4"/>' +
+      '<text class="net-label strong" x="' + (DC_X1 - 4) + '" y="' + (Y(DC_GLITCH) - 5) + '" text-anchor="end">4.5 V — the lab\'s glitch line</text>';
+    s += '<text class="net-label strong" x="' + DC_X0 + '" y="22">RAIL AT THE CHIP — two clock edges in 100 ns' + (dc.cap ? ", 100 nF fitted" : ", no capacitor") + "</text>";
+    let p = "";
+    for (let t = 0; t <= 100; t += 0.5) p += (t === 0 ? "M" : "L") + X(t).toFixed(1) + " " + Y(dcRailAt(t, m.droop)).toFixed(1) + " ";
+    s += '<path d="' + p + '" fill="none" stroke="var(--amber)" stroke-width="2"/>';
+    DC_EDGES.forEach(e => { s += '<text class="net-label" x="' + X(e) + '" y="284" text-anchor="middle">edge</text>'; });
+    if (dc.cursor !== null) {
+      const cx = X(dc.cursor);
+      s += '<line x1="' + cx + '" y1="30" x2="' + cx + '" y2="262" stroke="var(--red)" stroke-width="1.4"/>' +
+        '<circle cx="' + cx + '" cy="' + Y(dcRailAt(dc.cursor, m.droop)) + '" r="4" fill="var(--red)"/>';
+    }
+    dcSec.querySelector("#ax-dc-svg").innerHTML = s;
+  }
+  function dcRender() {
+    const m = dcModel(dc.k, dc.cap);
+    dcSec.querySelector("#ax-dc-kval").textContent = "K = " + dc.k;
+    const didtTxt = (m.didt / 1e6).toFixed(1);
+    let msg;
+    if (dc.cap) msg = dc.k + " outputs × 20 pC = " + m.qPc + " pC of spike charge, supplied by the 100 nF capacitor at the chip: droop = Q/C = " + (m.droop * 1000).toFixed(0) + " mV, and the rail bottoms at " + m.railMin.toFixed(3) + " V. The leads only refill the capacitor between edges, at a pace inductance can manage.";
+    else msg = dc.k + " outputs × 20 pC = " + m.qPc + " pC in " + DC_TSW_NS + " ns: a " + (m.iA * 1000).toFixed(0) + " mA spike, di/dt ≈ " + didtTxt + "×10⁶ A/s through 100 nH of lead inductance. Droop = L · di/dt ≈ " + m.droop.toFixed(2) + " V; the rail bottoms at " + m.railMin.toFixed(2) + " V" + (m.railMin < DC_GLITCH ? ", under the 4.5 V glitch line: this is a board that works on the bench supply's terminals and misbehaves at the chip." : ", above the 4.5 V glitch line at this switching count: slide K up and watch it cross.");
+    if (dc.cursor !== null) msg += " At the cursor (" + dc.cursor.toFixed(0) + " ns) the rail is " + dcRailAt(dc.cursor, m.droop).toFixed(2) + " V.";
+    dcSec.querySelector("#ax-dc-state").textContent = msg;
+    dcSec.querySelector("#ax-dc-state").style.color = !dc.cap && m.railMin < DC_GLITCH && dc.answered ? "var(--red)" : "";
+    dcDraw();
+  }
+  function dcStop() {
+    if (dc.timer) { clearInterval(dc.timer); dc.timer = null; }
+    dc.running = false;
+    dcSec.querySelector("#ax-dc-play").textContent = "Sweep the edges ▸";
+  }
+  dcSec.querySelector("#ax-dc-play").addEventListener("click", () => {
+    if (dc.running) { dcStop(); dcRender(); return; }
+    dc.running = true; dc.cursor = 0;
+    dcSec.querySelector("#ax-dc-play").textContent = "Pause";
+    dc.timer = setInterval(() => {
+      dc.cursor += 1.2;
+      if (dc.cursor >= 100) { dc.cursor = 100; dcStop(); }
+      dcRender();
+    }, 30);
+    dcRender();
+  });
+  dcSec.querySelector("#ax-dc-reset").addEventListener("click", () => { dcStop(); dc.cursor = null; dcRender(); });
+  dcSec.querySelector("#ax-dc-cap").addEventListener("click", e => {
+    dc.cap = !dc.cap;
+    e.target.textContent = dc.cap ? "Decoupling capacitor: 100 nF at the chip" : "Decoupling capacitor: none fitted";
+    dcRender();
+  });
+  dcSec.querySelector("#ax-dc-slider").addEventListener("input", e => { dc.k = parseInt(e.target.value, 10) || 40; dcRender(); });
+  (function dcQuestion() {
+    dc.answered = false;
+    dcSec.querySelector("#ax-dc-cap").disabled = true;
+    dcSec.querySelector("#ax-dc-slider").disabled = true;
+    dcSec.querySelector("#ax-dc-play").disabled = true;
+    const correct = "Dip by roughly 0.8 V for a few nanoseconds: enough to glitch the board";
+    const opts = ["Hold at exactly 5.00 V: logic chips draw a steady current, not spikes", correct, "Fall to 0 V and reset the board outright", "Overshoot above 5 V: inductance always adds voltage"];
+    dcSec.querySelector("#ax-dc-q").textContent = "Predict first: about forty outputs switch on the same clock edge. The 5 V arrives over long leads from the bench supply, and no capacitor is fitted at the chip. At the edge, the rail at the chip will…";
+    optBtnsAX(dcSec.querySelector("#ax-dc-opts"), opts, i => {
+      dc.answered = true;
+      dcSec.querySelector("#ax-dc-cap").disabled = false;
+      dcSec.querySelector("#ax-dc-slider").disabled = false;
+      dcSec.querySelector("#ax-dc-play").disabled = false;
+      const right = opts[i] === correct;
+      fbSetAX(dcSec.querySelector("#ax-dc-fb"), right, right
+        ? "About 0.8 V: 800 pC in 10 ns is an 80 mA spike, and the leads' inductance turns that rate of change into a dip, 5.0 V down to about 4.2 V at the chip. Fit the 100 nF capacitor and the same charge costs 8 mV."
+        : "It dips, by about 0.8 V: the switching charge arrives as an 80 mA, 10 ns spike, and lead inductance converts di/dt into lost rail voltage. Not a reset, not steady: a brief dip under the glitch line. Controls unlocked anyway.");
+      dcRender();
+    });
+  })();
+  dcSec.querySelector("#ax-dc-verify").textContent = "Self-test at load: the model chain checks out (40 outputs move 800 pC, an 80 mA spike in the site's " + DC_TSW_NS + " ns gate delay), the droop at 40 outputs is " + DC_V.droop40.toFixed(2) + " V with no capacitor and " + (DC_V.droop40Cap * 1000).toFixed(0) + " mV with 100 nF fitted, the droop grows with every added output, and the capacitor wins at every count (window.__decouplingCheck). The dip's depth on the scope is the model's; its width is drawn wide enough to see.";
+  dcRender();
+
+  /* ---------------- MENU REGISTRATION + COUNT REBUILD ---------------- */
+  function addMenuItemAX(groupName, afterKey, spec) {
+    const list = $AX("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $AX("menuPanel"); if (p) p.hidden = true; const mb = $AX("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemAX("Operating Systems", "os-race", {
+    key: "test-and-set", label: "Test-and-set — the lock is a bus cycle",
+    hint: "Two CPUs race for one shared lock over the bus: taken with a separate load and store, both get in and an update is lost; taken with one indivisible test-and-set cycle, only one ever does",
+    search: "test and set test-and-set atomic read modify write mutual exclusion lock bus cycle race condition critical section spinlock lost update hardware synchronisation operating systems simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpAX("tasCard"); }
+  });
+  addMenuItemAX("Logic & Circuits", "ps2-keyboard", {
+    key: "pwm-gen", label: "PWM generator — a counter, a comparator, an average",
+    hint: "Build pulse-width modulation from a free-running counter and a comparator: set the compare value, read the duty cycle and the average voltage that analogWrite really produces",
+    search: "pwm pulse width modulation counter comparator duty cycle analogwrite average voltage timer peripheral arduino led dimmer motor control scope simulator lab",
+    level: "beginner", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAX("pwmCard"); }
+  });
+  addMenuItemAX("Logic & Circuits", "pwm-gen", {
+    key: "decoupling-cap", label: "Decoupling capacitor — the rail that dips when everything switches",
+    hint: "Switch dozens of outputs on one clock edge and watch the 5 V rail droop through the supply leads' inductance, then fit 100 nF at the chip and watch the droop nearly vanish",
+    search: "decoupling capacitor bypass power rail noise droop glitch inductance di dt simultaneous switching outputs bench power supply 100nf ceramic breadboard simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAX("decapCard"); }
+  });
+  (function rebuildCountsAX() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsAX = { total, counts };
+  })();
+})();
+</script>
+
+<style>
+/* ===== Round AX — test-and-set CPU panels, pwm scope, decoupling rail ===== */
+.ax-cpus{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}
+.ax-cpu{flex:1;min-width:260px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--surface);font-size:13.5px}
+.ax-cpu.in{border-color:var(--red);background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
+</style>
+
