@@ -36748,3 +36748,718 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
 .ax-cpu.in{border-color:var(--red);background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
 </style>
 
+<script>
+"use strict";
+/* ================================================================
+   ROUND AY — three new labs:
+   1) fp-div — "Dividing floats — IEEE 754 step by step"
+      (Logic & Circuits, chained after fp-mul). The third and
+      last operation in the floating-point thread: sign by XOR,
+      exponents subtract (the bias cancels), 24-bit significands
+      divide into a quotient that needs at most one normalisation
+      shift and in general never terminates, so the sticky bit
+      carries the infinite tail. Exact BigInt significand math,
+      verified at load against Math.fround(a / b) on the six
+      pairs plus 2,000 random pairs and the overflow, underflow
+      and divide-by-zero edges. The verification also asserts the
+      theorem the lab teaches: the dropped bits are never exactly
+      half an ulp (dropped16 is never 8), because the exact
+      quotient of two 24-bit significands is never exactly
+      halfway between two floats — division has no ties.
+   2) can-bus — "CAN bus arbitration — the lower ID wins the
+      wire" (Logic & Circuits, after the PS/2 keyboard lab).
+      Two nodes start a frame at the same instant; the bus is
+      wired-AND, so a dominant 0 beats a recessive 1, and a node
+      that sends 1 but reads 0 loses arbitration at that exact
+      bit and switches off mid-frame. The numerically lower
+      11-bit identifier always wins, and the winning frame is
+      bit-for-bit uncorrupted. Verified at load: every identifier
+      against every one-bit-different rival (22,528 targeted
+      cases), 5,000 random pairs, and a bit-level bus simulation
+      on 500 pairs checking the bus carries the winner's bits.
+   3) keypad-ghost — "Keypad ghosting — the phantom fourth key"
+      (Logic & Circuits, chained after the keypad-scan lab).
+      The honest electrical model the keypad lab deferred: rows
+      and columns are nodes, pressed keys are edges, and a column
+      reads low exactly when a conductive path joins it to the
+      driven row. Three corners of a rectangle close a loop, so
+      the fourth corner reads as pressed; a diode per key makes
+      every edge one-way (column to row) and the loop cannot
+      form. Verified at load over every single key, every pair,
+      and all 560 triples: the 144 rectangle triples ghost
+      exactly the missing corner without diodes and scan clean
+      with them; nothing else ghosts either way.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundAY() {
+  const $AY = id => document.getElementById(id);
+  function jumpAY(id) { const el = id && $AY(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyAY(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function fbSetAY(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsAY(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function rngAY(seed) { let a = seed >>> 0; return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  const binAY = (v, w) => (v >>> 0).toString(2).padStart(w, "0");
+  const hexAY = (v, w) => (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) IEEE 754 DIVISION STEPPER — model first.
+     Exact BigInt significand math, following the multiplication
+     stepper: each operand becomes (sign, exp, sig24) from its
+     float32 bits. The quotient significand lies in (1/2, 2), so
+     at most one normalisation shift; the quotient is computed to
+     27 bits (24 kept + 3 rounding bits) with the division
+     remainder carried as a sticky tail. Rounding compares the
+     dropped amount against half an ulp in sixteenths: dropped16
+     = rem3 * 2 + (tail ? 1 : 0); 8 would be an exact tie, and
+     for division it provably never occurs.
+     ================================================================ */
+  function f32bitsAY(x) { const dv = new DataView(new ArrayBuffer(4)); dv.setFloat32(0, x); return dv.getUint32(0); }
+  function f32decompAY(x) {
+    const b = f32bitsAY(x), sign = (b >>> 31) & 1, ef = (b >>> 23) & 0xFF, frac = b & 0x7FFFFF;
+    if (ef === 0 && frac === 0) return { sign, exp: -126, sig: 0n, zero: true };
+    if (ef === 0) return { sign, exp: -126, sig: BigInt(frac), zero: false, sub: true };
+    return { sign, exp: ef - 127, sig: BigInt(frac | 0x800000), zero: false };
+  }
+  function f32fromBitsAY(bits) { const dv = new DataView(new ArrayBuffer(4)); dv.setUint32(0, bits); return dv.getFloat32(0); }
+  function fpDiv(a, b) {
+    const A = f32decompAY(a), B = f32decompAY(b);
+    const sign = A.sign ^ B.sign;
+    if (B.zero) {
+      if (A.zero) return { bits: 0x7FC00000, steps: null, note: "nan" };
+      return { bits: ((sign << 31) | 0x7F800000) >>> 0, steps: null, note: "divzero" };
+    }
+    if (A.zero) return { bits: sign ? 0x80000000 : 0, steps: null, note: "zero" };
+    if (A.sub || B.sub) return { bits: f32bitsAY(Math.fround(a / b)), steps: null, note: "subnormal" };
+    const expDiff = A.exp - B.exp;
+    let num = A.sig; const den = B.sig;
+    const shift = num >= den ? 0 : 1;
+    if (shift) num = num << 1n;
+    let exp = expDiff - shift;
+    const scaled = num << 26n;
+    const Q = scaled / den, R = scaled % den;
+    let keep = Q >> 3n; const rem3 = Q & 7n; const stickyTail = R > 0n;
+    let roundedUp = false;
+    const dropped16 = Number(rem3) * 2 + (stickyTail ? 1 : 0);
+    if (dropped16 > 8 || (dropped16 === 8 && (keep & 1n) === 1n)) { keep += 1n; roundedUp = true; }
+    if (keep >= (1n << 24n)) { keep >>= 1n; exp++; }
+    const steps = { A, B, sign, expDiff, shift, Q, R, keep, rem3, stickyTail, exp, roundedUp, dropped16 };
+    if (exp + 127 > 254) return { bits: ((sign << 31) | 0x7F800000) >>> 0, steps, note: "overflow" };
+    if (exp + 127 <= 0) return { bits: f32bitsAY(Math.fround(a / b)), steps, note: "underflow" };
+    const bits = (((sign << 31) | ((exp + 127) << 23) | Number(keep & 0x7FFFFFn)) >>> 0);
+    return { bits, steps, note: null };
+  }
+  const FD_PAIRS = [
+    { a: 7, b: 2, why: "clean quotient, exact" },
+    { a: 1, b: 3, why: "the repeating quotient: 1010… forever" },
+    { a: 1, b: 7, why: "the near-tie: dropped bits that look like exactly half" },
+    { a: 1.5, b: 9.5, why: "less than half an ulp dropped: rounds down" },
+    { a: -1.5, b: 0.75, why: "sign flips, quotient exact" },
+    { a: 5, b: 0, why: "divide by zero: infinity, by the sign rule" }
+  ];
+  function fpDivVerify() {
+    let ok = true, checked = 0, tieNever = true;
+    const check = (a, b) => {
+      checked++;
+      const r = fpDiv(a, b), want = Math.fround(a / b);
+      const nanBoth = Number.isNaN(want) && ((r.bits >>> 23) & 0xFF) === 0xFF && (r.bits & 0x7FFFFF) !== 0;
+      if (!nanBoth && r.bits !== f32bitsAY(want)) ok = false;
+      if (r.steps && r.steps.dropped16 === 8) tieNever = false;
+    };
+    FD_PAIRS.forEach(p => check(p.a, p.b));
+    let seed = 1234; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    for (let i = 0; i < 2000; i++) {
+      const a = (Math.floor(rnd() * 2000) - 1000) / Math.pow(2, Math.floor(rnd() * 8));
+      let b = (Math.floor(rnd() * 2000) - 1000) / Math.pow(2, Math.floor(rnd() * 8));
+      if (b === 0) b = 0.5;
+      check(a, b);
+    }
+    [[3.4e38, 0.5], [1e-38, 1e38], [1e38, 1e-38], [5, 0], [-5, 0], [0, 0], [0, 3]].forEach(([a, b]) => check(a, b));
+    return { ok, checked, tieNever, pass: ok && tieNever };
+  }
+  const FD_V = fpDivVerify();
+
+  /* ================================================================
+     2) CAN BUS ARBITRATION — model first.
+     Both nodes drive the start bit, then the 11 identifier bits,
+     most significant first. The bus is wired-AND: the bus bit is
+     the AND of everything being transmitted, so a dominant 0
+     always beats a recessive 1. Each transmitter reads the bus
+     back; a node that sent 1 and reads 0 has lost, and it stops
+     transmitting from the next bit on (it did transmit the bit
+     it lost on: that is how it found out). Identifiers are
+     compared lexicographically from the top bit, so the
+     numerically lower identifier wins, at the first bit where
+     the two differ.
+     ================================================================ */
+  function canArbitrate(idA, idB) {
+    for (let i = 0; i < 11; i++) {
+      const ba = (idA >> (10 - i)) & 1, bb = (idB >> (10 - i)) & 1;
+      if (ba !== bb) return { winner: ba === 0 ? "A" : "B", loser: ba === 0 ? "B" : "A", loseBit: i };
+    }
+    return { winner: "both", loser: null, loseBit: -1 };
+  }
+  function canBusBits(idA, idB) {
+    const arb = canArbitrate(idA, idB);
+    const bits = [];
+    for (let i = 0; i < 11; i++) {
+      const aActive = arb.loseBit === -1 || arb.loser !== "A" || i <= arb.loseBit;
+      const bActive = arb.loseBit === -1 || arb.loser !== "B" || i <= arb.loseBit;
+      const aTx = aActive ? (idA >> (10 - i)) & 1 : null;
+      const bTx = bActive ? (idB >> (10 - i)) & 1 : null;
+      let bus = 1;
+      if (aTx !== null) bus &= aTx;
+      if (bTx !== null) bus &= bTx;
+      bits.push({ i, aTx, bTx, bus, aActive, bActive });
+    }
+    return { arb, bits };
+  }
+  const CAN_PAIRS = [
+    { a: 0x2A0, b: 0x2C0, why: "settled part-way down the identifier" },
+    { a: 0x100, b: 0x080, why: "settled early: the third bit decides" },
+    { a: 0x1A3, b: 0x1A7, why: "a long shared prefix: settled near the end" },
+    { a: 0x000, b: 0x7FF, why: "settled on the very first identifier bit" },
+    { a: 0x155, b: 0x155, why: "identical identifiers: arbitration cannot separate them" }
+  ];
+  function canVerify() {
+    let targetedOk = true, randomOk = true, busOk = true, equalOk = true;
+    for (let x = 0; x < 2048 && targetedOk; x++) {
+      for (let i = 0; i < 11; i++) {
+        const y = x ^ (1 << (10 - i));
+        const r = canArbitrate(x, y);
+        if (r.winner !== (Math.min(x, y) === x ? "A" : "B") || r.loseBit !== i) targetedOk = false;
+      }
+    }
+    const rng = rngAY(20261130);
+    for (let t = 0; t < 5000; t++) {
+      const a = Math.floor(rng() * 2048), b = Math.floor(rng() * 2048);
+      if (a === b) { if (canArbitrate(a, b).loseBit !== -1) equalOk = false; continue; }
+      if (canArbitrate(a, b).winner !== (Math.min(a, b) === a ? "A" : "B")) randomOk = false;
+    }
+    for (let t = 0; t < 500; t++) {
+      const a = Math.floor(rng() * 2048); let b = Math.floor(rng() * 2048);
+      if (b === a) b = (b + 1) % 2048;
+      const sim = canBusBits(a, b), win = Math.min(a, b);
+      sim.bits.forEach((bt, i) => { if (bt.bus !== ((win >> (10 - i)) & 1)) busOk = false; });
+    }
+    return { targetedOk, randomOk, busOk, equalOk, pass: targetedOk && randomOk && busOk && equalOk };
+  }
+  const CAN_V = canVerify();
+
+  /* ================================================================
+     3) KEYPAD GHOSTING — model first.
+     Rows and columns are nodes; a pressed key is an edge between
+     its row node and its column node. Columns are pulled up, the
+     scanned row is driven low, and a column reads 0 exactly when
+     a conductive path joins that column to the driven row —
+     whether the path runs through the key at that crossing or
+     around a loop of other keys. Without diodes the edges are
+     undirected; a diode per key (anode to the column, cathode to
+     the row, in this drive-low scheme) makes each edge one-way,
+     column to row, and a path can then only ever be a single
+     key. BFS returns the actual sneak path so the lab can show
+     it, not just assert it.
+     ================================================================ */
+  const GH_KEYS = [["1", "2", "3", "A"], ["4", "5", "6", "B"], ["7", "8", "9", "C"], ["*", "0", "#", "D"]];
+  function ghostPath(pressed, row, col, diodes) {
+    const start = "C" + col, goal = "R" + row;
+    const prev = new Map([[start, null]]);
+    const queue = [start];
+    const nbrs = n => {
+      const out = [];
+      pressed.forEach(k => {
+        const parts = k.split(","), R = "R" + parts[0], C = "C" + parts[1];
+        if (diodes) { if (n === C) out.push(R); }
+        else { if (n === R) out.push(C); if (n === C) out.push(R); }
+      });
+      return out;
+    };
+    while (queue.length) {
+      const n = queue.shift();
+      if (n === goal) break;
+      nbrs(n).forEach(m => { if (!prev.has(m)) { prev.set(m, n); queue.push(m); } });
+    }
+    if (!prev.has(goal)) return null;
+    const path = []; let cur = goal;
+    while (cur) { path.unshift(cur); cur = prev.get(cur); }
+    return path;
+  }
+  function ghostScanRowOf(pressed, row, diodes) {
+    const cols = [1, 1, 1, 1];
+    for (let c = 0; c < 4; c++) if (ghostPath(pressed, row, c, diodes)) cols[c] = 0;
+    return cols;
+  }
+  function ghostScan(pressed, diodes) {
+    const found = new Set();
+    for (let r = 0; r < 4; r++) {
+      const cols = ghostScanRowOf(pressed, r, diodes);
+      for (let c = 0; c < 4; c++) if (cols[c] === 0) found.add(r + "," + c);
+    }
+    return found;
+  }
+  function ghostVerify() {
+    const all = []; for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) all.push(r + "," + c);
+    let singlesOk = true, pairsOk = true, rectOk = true, diodeOk = true, triplesOk = true;
+    let rectCases = 0, pairCases = 0, tripleCases = 0;
+    all.forEach(k => { const s = ghostScan(new Set([k]), false); if (!(s.size === 1 && s.has(k))) singlesOk = false; });
+    for (let i = 0; i < 16; i++) for (let j = i + 1; j < 16; j++) {
+      pairCases++;
+      const p = new Set([all[i], all[j]]);
+      const s = ghostScan(p, false);
+      if (!(s.size === 2 && s.has(all[i]) && s.has(all[j]))) pairsOk = false;
+    }
+    for (let i = 0; i < 16; i++) for (let j = i + 1; j < 16; j++) for (let l = j + 1; l < 16; l++) {
+      tripleCases++;
+      const p = new Set([all[i], all[j], all[l]]);
+      const rows = [...new Set([...p].map(k => +k.split(",")[0]))], cols = [...new Set([...p].map(k => +k.split(",")[1]))];
+      let ghost = null;
+      if (rows.length === 2 && cols.length === 2) {
+        const rect = []; rows.forEach(r => cols.forEach(c => rect.push(r + "," + c)));
+        const missing = rect.filter(k => !p.has(k));
+        if (missing.length === 1) ghost = missing[0];
+      }
+      const s = ghostScan(p, false), sd = ghostScan(p, true);
+      if (ghost) { rectCases++; if (!(s.size === 4 && s.has(ghost))) rectOk = false; if (sd.size !== 3) diodeOk = false; }
+      else { if (s.size !== 3) triplesOk = false; if (sd.size !== 3) diodeOk = false; }
+    }
+    return { singlesOk, pairsOk, rectOk, diodeOk, triplesOk, rectCases, pairCases, tripleCases,
+             pass: singlesOk && pairsOk && rectOk && diodeOk && triplesOk };
+  }
+  const GH_V = ghostVerify();
+
+  window.__fpDiv = { div: fpDiv, bits: f32bitsAY, pairs: FD_PAIRS, verify: fpDivVerify };
+  window.__canBus = { arbitrate: canArbitrate, busBits: canBusBits, pairs: CAN_PAIRS, verify: canVerify };
+  window.__keypadGhost = { keys: GH_KEYS, path: ghostPath, scanRow: ghostScanRowOf, scan: ghostScan, verify: ghostVerify };
+  try {
+    window.__fpDivCheck = FD_V;
+    window.__canBusCheck = CAN_V;
+    window.__keypadGhostCheck = GH_V;
+    window.__roundAYSelfTest = { fpDiv: FD_V, can: CAN_V, ghost: GH_V };
+    const bad = Object.keys(window.__roundAYSelfTest).filter(k => !window.__roundAYSelfTest[k].pass);
+    if (bad.length && window.console) console.warn("[Round AY self-test] failures:", bad);
+  } catch (e) { window.__roundAYSelfTest = { error: String(e && e.message || e) }; }
+
+  /* ================================================================
+     1) IEEE 754 DIVISION STEPPER — the card (Logic & Circuits,
+     chained after the multiplication stepper).
+     ================================================================ */
+  let fdCur = FD_PAIRS[0];
+  const fdSec = document.createElement("section");
+  fdSec.className = "card stage-card"; fdSec.id = "fpDivCard"; fdSec.style.marginTop = "16px";
+  fdSec.innerHTML =
+    "<h2>Dividing floats — IEEE 754 step by step</h2>" +
+    '<p class="what">Multiplication kept every bit it made and then rounded once; division makes bits it cannot keep. Pick a pair and work the five steps: the sign is an XOR, the exponents subtract (the bias cancels: it was added to both, so it washes out), the two 24-bit significands divide into a quotient that needs at most one normalisation shift and in general <b>never terminates</b>, and round-to-nearest-even settles what falls off, with the sticky bit carrying the whole endless tail in one flag. Each step is checked against exact integer significand math done by this page, and the assembled result is verified against the machine\'s own float32 divide. The third pair is the subtle one: its three rounding bits read exactly 100, half an ulp, which in the multiplication stepper was a tie — but the quotient\'s tail is still nonzero, so strictly more than half was dropped and it rounds up. It could not have been a tie: the exact quotient of two 24-bit significands is never exactly halfway between two floats, so division never needs the even-neighbour rule. The last pair stops the stepper entirely: division by zero, where the rule is the whole answer.</p>' +
+    '<div class="tool-controls"><label>Operand pair <select id="ay-fd-sel" class="rx-sel">' +
+    FD_PAIRS.map((p, i) => '<option value="' + i + '">' + p.a + " ÷ (" + p.b + ") — " + p.why + "</option>").join("") +
+    '<option value="gen">Generate a pair for me</option></select></label><span class="mono" id="ay-fd-bits" style="font-size:12.5px"></span></div>' +
+    '<div id="ay-fd-steps"></div>' +
+    '<div class="decimal-line" id="ay-fd-verify" aria-live="polite"></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-fdlink="mul">The IEEE 754 multiplication stepper — the second operation in this thread →</button>' +
+    '<button type="button" class="btn" data-fdlink="add">The IEEE 754 addition stepper — the first operation in this thread →</button></div>' +
+    '<p class="cp-formal adv-only">Single precision: 1 sign bit, 8 exponent bits (bias 127), 23 stored fraction bits with an implicit leading 1 (the hidden bit) for normals. The quotient of two 24-bit significands lies between 1/2 and 2, so it needs one normalisation shift or none. Past the 24th bit the quotient is generally a repeating binary fraction: guard is the first dropped bit, round the second, and sticky is the OR of everything after, the tail included — which is why a guard-round pattern of exactly 100 with a live tail is more than half an ulp, not a tie. A true tie would need the quotient to terminate at exactly the half-way point; in lowest terms its denominator would have to be a pure power of two of exactly the wrong size, and two 24-bit significands cannot produce one, so round-to-nearest-even\'s tie rule is dead code for division. Overflow past exponent 254 yields infinity; underflow past −126 yields zero or a subnormal, which this lab reports rather than steps through; a nonzero dividend over zero is ±∞ by the sign rule, and 0 ÷ 0 is NaN.</p>';
+  const fmElAY = $AY("fpMulCard");
+  if (fmElAY && fmElAY.parentNode) fmElAY.parentNode.insertBefore(fdSec, fmElAY.nextSibling);
+  else { const cv = $AY("circuitsView"); if (cv) cv.appendChild(fdSec); }
+  fdSec.querySelectorAll("[data-fdlink]").forEach(b => b.addEventListener("click", () => {
+    if (b.dataset.fdlink === "mul") { if (!clickMenuKeyAY("fp-mul")) jumpAY("fpDivCard"); }
+    else { if (!clickMenuKeyAY("arch-fpadd")) jumpAY("fpDivCard"); }
+  }));
+  function fmtBinBigAY(big, n) { let s = big.toString(2); while (s.length < n) s = "0" + s; return s; }
+  function fdRender() {
+    const r = fpDiv(fdCur.a, fdCur.b), st = r.steps;
+    fdSec.querySelector("#ay-fd-bits").textContent = "a = " + hexAY(f32bitsAY(fdCur.a), 8) + " · b = " + hexAY(f32bitsAY(fdCur.b), 8);
+    const host = fdSec.querySelector("#ay-fd-steps"); host.innerHTML = "";
+    fdSec.querySelector("#ay-fd-verify").textContent = "Self-test at load: the model reproduces the machine's float32 divide on all 6 pairs plus 2,000 random pairs and the overflow, underflow and divide-by-zero edges (" + FD_V.checked + " checks), and across every one of them the dropped bits are never exactly half an ulp: division has no ties (window.__fpDivCheck).";
+    if (!st) {
+      const notes = {
+        divzero: "Division by zero: the significands never divide. A nonzero number divided by zero is infinity, and the sign is the XOR rule\'s: " + fdCur.a + " ÷ 0 gives " + (r.bits >>> 31 ? "−∞" : "+∞") + ", assembled as 0x" + hexAY(r.bits, 8) + ". The stepper stops here because the rule, not the arithmetic, is the answer.",
+        nan: "Zero divided by zero: no sign rule and no arithmetic can give this a value, so the result is NaN, the not-a-number pattern 0x" + hexAY(r.bits, 8) + " — exponent all ones, fraction nonzero.",
+        zero: "A zero dividend: the quotient is zero, signed by the XOR of the signs (0x" + hexAY(r.bits, 8) + ") — no significand ever divides.",
+        subnormal: "A subnormal operand: the hidden bit is not 1, so the significand is not 24 bits wide. This lab steps through normal ÷ normal only; the assembled result is still verified against the machine."
+      };
+      host.innerHTML = '<div class="decimal-line">' + (notes[r.note] || "") + "</div>";
+      return;
+    }
+    const A = st.A, B = st.B;
+    const dec = f32fromBitsAY(r.bits);
+    const steps = [];
+    steps.push({ q: "Step 1 — the sign of the quotient is the XOR of the signs: " + A.sign + " XOR " + B.sign + ". What is it?",
+      opts: ["0 — positive", "1 — negative"], want: st.sign === 1 ? "1 — negative" : "0 — positive",
+      good: "Signs divide by XOR, exactly as they multiply: " + (st.sign === 1 ? "the signs differ, so the quotient is negative." : "same signs, so the quotient is positive."),
+      bad: "XOR, not AND: the quotient is negative exactly when the signs differ. Here " + A.sign + " XOR " + B.sign + " = " + st.sign + "." });
+    const expOpts = [String(st.exp - 1), String(st.exp), String(st.exp + 1), String(st.exp + 2)].filter((v, i, arr) => arr.indexOf(v) === i);
+    steps.push({ q: "Step 2 — the unbiased exponents subtract: " + A.exp + " − (" + B.exp + ") = " + st.expDiff + ". The quotient significand is " + (st.shift ? "below 1 (the dividend's significand is the smaller), so normalisation shifts it left once and costs one exponent" : "at least 1, so normalisation costs nothing") + ". The result exponent, unbiased?",
+      opts: expOpts, want: String(st.exp),
+      good: "Exponent " + st.exp + ": the difference " + st.expDiff + (st.shift ? " minus 1 for the normalisation shift that brought the quotient up to [1, 2)." : ", and the quotient already sits in [1, 2), so nothing more moves."),
+      bad: "Subtract the unbiased exponents (" + st.expDiff + "), then subtract 1 more only if the quotient significand came out below 1 — " + (st.shift ? "it did here (" + fmtBinBigAY(A.sig, 24) + " < " + fmtBinBigAY(B.sig, 24) + "), so the exponent is " + st.exp + "." : "it did not here, so the exponent stays " + st.exp + ".") + " The bias never appears: it was added to both exponents, so subtracting removes it." });
+    const qBin = fmtBinBigAY(st.Q, 27);
+    const qOpts = [qBin, fmtBinBigAY(st.Q >> 1n, 27), fmtBinBigAY((st.Q << 1n) & ((1n << 27n) - 1n), 27), fmtBinBigAY(st.Q ^ 1n, 27)].filter((v, i, arr) => arr.indexOf(v) === i);
+    steps.push({ q: "Step 3 — divide the two 24-bit significands (hidden 1 included), keeping 27 bits: 24 to keep, 3 for rounding. The quotient, and what lies beyond?",
+      opts: qOpts, want: qBin,
+      good: "The quotient is " + qBin + " — read it as 1." + qBin.slice(1) + " × 2^" + st.exp + " before rounding. " + (st.R === 0n ? "And the division terminates: the remainder is exactly zero, so nothing lies beyond the 27th bit and there is no sticky tail." : "And it does not terminate: the remainder is nonzero, so the true quotient continues past the 27th bit in an endless tail. That tail, all of it, is the sticky bit."),
+      bad: "Divide the FULL 24-bit significands, hidden 1 included, and keep 27 bits of the answer: " + fmtBinBigAY(A.sig, 24) + " ÷ " + fmtBinBigAY(B.sig, 24) + " gives " + qBin + " (1." + qBin.slice(1) + " before rounding)" + (st.R === 0n ? ", remainder zero." : ", with a nonzero remainder: the quotient continues past bit 27, and that tail is the sticky bit.") });
+    const g = Number((st.rem3 >> 2n) & 1n), rd = Number((st.rem3 >> 1n) & 1n), sk = Number(st.rem3 & 1n) || (st.stickyTail ? 1 : 0);
+    const dropDesc = (st.rem3 === 0n && st.R === 0n) ? "nothing was dropped: the quotient terminated inside 24 bits" : "dropped bits: guard " + g + ", round " + rd + ", sticky " + sk + (st.stickyTail ? " (the third bit, or the endless tail behind it)" : "");
+    let roundLabel, roundWhy;
+    if (st.rem3 === 0n && st.R === 0n) { roundLabel = "Exact — no bits dropped"; roundWhy = "The quotient fits in 24 bits after normalisation: nothing falls off, so there is nothing to round."; }
+    else if (st.dropped16 > 8) {
+      roundLabel = "Rounds up";
+      roundWhy = st.rem3 === 4n ? "The rounding bits read exactly 100, which looks like a tie — but the tail behind them is nonzero, so strictly more than half an ulp was dropped and the nearest float is the one above. In division this is the closest a tie ever gets: a true tie, tail exactly zero at exactly half, cannot occur." : "More than half an ulp was dropped (guard/round/sticky = " + g + "/" + rd + "/" + sk + "), so the nearest float is the one above.";
+    }
+    else { roundLabel = "Rounds down"; roundWhy = "Less than half an ulp was dropped (guard/round/sticky = " + g + "/" + rd + "/" + sk + "), so the nearest float is the one below."; }
+    const roundOpts = ["Rounds up", "Rounds down", "Tie — rounds to even, stays", "Exact — no bits dropped"].filter(v => v !== roundLabel);
+    roundOpts.splice(1, 0, roundLabel);
+    steps.push({ q: "Step 4 — round the 27-bit quotient to 24 bits. " + dropDesc + ". What happens?",
+      opts: roundOpts, want: roundLabel, tieTrap: true,
+      good: roundWhy + " The kept significand is 0x" + (st.keep & 0xFFFFFFn).toString(16).toUpperCase() + ".",
+      bad: "Read the rounding bits: guard " + g + ", round " + rd + ", sticky " + sk + ". " + roundWhy,
+      tieBad: "A tie needs the dropped bits to be exactly half an ulp with nothing behind them, and division can never produce one: the exact quotient of two 24-bit significands is never exactly halfway between two floats. Here " + (st.rem3 === 4n ? "the rounding bits do read 100, but the quotient's tail is nonzero, so more than half was dropped and it rounds up." : "the dropped amount is not even at the half-way pattern: " + roundWhy) });
+    const finalOpts = [hexAY(r.bits, 8), hexAY((r.bits + 0x800000) >>> 0, 8), hexAY((r.bits - 0x800000) >>> 0, 8), hexAY((r.bits ^ 0x80000000) >>> 0, 8)].filter((v, i, arr) => arr.indexOf(v) === i);
+    steps.push({ q: "Step 5 — assemble: sign " + st.sign + ", exponent field " + (st.exp + 127) + " (" + st.exp + " + 127), fraction the top 23 bits of the rounded significand. The final 32-bit pattern?",
+      opts: finalOpts, want: hexAY(r.bits, 8),
+      good: "Assembled and verified: 0x" + hexAY(r.bits, 8) + " is bit-for-bit what the machine's own float32 divide of " + fdCur.a + " ÷ (" + fdCur.b + ") produces — and as a decimal it stores " + dec + (String(fdCur.a / fdCur.b) !== String(dec) ? ", while the exact quotient is " + (fdCur.a / fdCur.b) + ". The gap is the rounding this lab is about." : ", and here the exact quotient fits in 24 bits, so float and truth agree."),
+      bad: "Assemble carefully: sign, then exponent + 127 in 8 bits, then the TOP 23 fraction bits after rounding — the exponent-off-by-one patterns are both in this list, and so is the sign-flipped one. The model's exact assembly is 0x" + hexAY(r.bits, 8) + "." });
+    steps.forEach(s => {
+      const d = document.createElement("div"); d.className = "rx-panel"; d.style.marginTop = "10px";
+      d.innerHTML = '<div class="lab-check-q"></div><span class="fp-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" aria-live="polite"></span>';
+      d.querySelector(".lab-check-q").textContent = s.q;
+      const fbEl = d.querySelector(".lab-check-fb");
+      optBtnsAY(d.querySelector(".fp-opts"), s.opts, (i, b) => {
+        const okOpt = b.textContent === s.want;
+        if (!okOpt && s.tieTrap && b.textContent === "Tie — rounds to even, stays") fbSetAY(fbEl, false, s.tieBad);
+        else fbSetAY(fbEl, okOpt, okOpt ? s.good : s.bad);
+      });
+      host.appendChild(d);
+    });
+  }
+  fdSec.querySelector("#ay-fd-sel").addEventListener("change", e => {
+    if (e.target.value === "gen") {
+      const rng = rngAY(7000 + Math.floor(Math.random() * 100000));
+      const a = (Math.floor(rng() * 160) - 40) / 8; let b = (Math.floor(rng() * 160) - 80) / 16;
+      fdCur = { a: a === 0 ? 0.5 : a, b: b === 0 ? 0.25 : b, why: "generated" };
+    } else fdCur = FD_PAIRS[+e.target.value];
+    fdRender();
+  });
+  fdRender();
+
+  /* ================================================================
+     2) CAN BUS ARBITRATION — the card (Logic & Circuits, after
+     the PS/2 keyboard lab).
+     ================================================================ */
+  const can = { pair: CAN_PAIRS[0], pos: 0, answered: false, running: false, timer: null };
+  const canSec = document.createElement("section");
+  canSec.className = "card stage-card"; canSec.id = "canCard"; canSec.style.marginTop = "16px";
+  canSec.innerHTML =
+    "<h2>CAN bus arbitration — the lower ID wins the wire</h2>" +
+    '<p class="what">Every serial lab on this site so far has had one talker. CAN, the bus that wires a car together, is built for many: dozens of controllers share one pair of wires, any of them may start when the bus is idle, and two starting in the same instant is normal, not an error. There is no bus master and no grant line, so CAN settles it on the wire itself. The bus is <b>wired-AND</b>: a node driving a <b>dominant</b> 0 pulls the whole bus to 0, and a <b>recessive</b> 1 appears only when nobody drives. Both nodes below send the start bit, then their 11-bit message identifiers, most significant bit first, and every transmitter reads the bus back as it sends. The moment a node sends a recessive 1 and reads back a dominant 0, a lower identifier is talking over it: that node has lost arbitration, and it switches its transmitter off mid-frame and listens to the rest of the very message that beat it. The winner never notices anything happened: every bit on the bus is exactly the bit it sent, so nothing collides, nothing is corrupted, and nothing needs retransmitting. Lower number, higher priority, decided bit by bit. Step the arbitration below.</p>' +
+    '<div class="tool-controls"><label>Contending pair <select id="ay-can-sel" class="rx-sel">' +
+    CAN_PAIRS.map((p, i) => '<option value="' + i + '">A: 0x' + p.a.toString(16).toUpperCase() + " vs B: 0x" + p.b.toString(16).toUpperCase() + " — " + p.why + "</option>").join("") +
+    "</select></label></div>" +
+    '<div class="share-row"><button type="button" class="btn primary" id="ay-can-step">Step one bit ▸</button>' +
+    '<button type="button" class="btn" id="ay-can-play">Run the arbitration ▸</button>' +
+    '<button type="button" class="btn" id="ay-can-reset">Reset</button></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">The wire, bit by bit — identifier bits are sent most significant first</div>' +
+    '<div class="ay-can-wrap"><div id="ay-can-grid"></div></div>' +
+    '<div class="seq-state" id="ay-can-state" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ay-can-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ay-can-q"></span><span id="ay-can-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ay-can-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-canlink="uart">One talker at a time, by design — the UART lab →</button>' +
+    '<button type="button" class="btn" data-canlink="ps2">The PS/2 keyboard — one device, its own clock →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: arbitration compares the identifiers lexicographically from the most significant bit, and the wired-AND bus computes the AND of all active transmitters, so the frame that survives is the bitwise AND of the contenders — for distinct identifiers, the numerically smallest, unaltered. A node detects its loss during the very bit where the identifiers first differ, because that is the first bit where its recessive output and the bus disagree; it has transmitted that bit, which is how it knows. Arbitration therefore costs no bandwidth and destroys nothing, unlike Ethernet\'s collision-and-backoff. The loser\'s frame is re-queued automatically once the bus goes idle (end-of-frame plus intermission), which is also CAN\'s known weakness: under sustained heavy traffic a low-priority frame can starve, and the protocol leaves that to the application. Identifiers must be unique per message on a bus: two nodes arbitrating with the same identifier and different data pass the arbitration field together and collide later, in the control and data fields, where bit monitoring can only raise an error.</p>';
+  const p2ElAY = $AY("ps2Card");
+  if (p2ElAY && p2ElAY.parentNode) p2ElAY.parentNode.insertBefore(canSec, p2ElAY.nextSibling);
+  else { const cv = $AY("circuitsView"); if (cv) cv.appendChild(canSec); }
+  canSec.querySelector("[data-canlink='uart']").addEventListener("click", () => { if (!clickMenuKeyAY("uart-sim")) jumpAY("canCard"); });
+  canSec.querySelector("[data-canlink='ps2']").addEventListener("click", () => { if (!clickMenuKeyAY("ps2-keyboard")) jumpAY("canCard"); });
+  function canSim() { return canBusBits(can.pair.a, can.pair.b); }
+  function canCell(txt, cls) { return '<span class="ay-can-cell ' + (cls || "") + '">' + txt + "</span>"; }
+  function canRender() {
+    const sim = canSim(), arb = sim.arb;
+    const idA = "0x" + can.pair.a.toString(16).toUpperCase(), idB = "0x" + can.pair.b.toString(16).toUpperCase();
+    let h = "";
+    h += '<div class="ay-can-row"><span class="ay-can-lab"></span>' + canCell("SOF", "head");
+    for (let i = 0; i < 11; i++) h += canCell(String(10 - i), "head");
+    h += "</div>";
+    const rows = [
+      { lab: "Node A sends", get: (j, bt) => j === 0 ? 0 : bt.aTx },
+      { lab: "Node B sends", get: (j, bt) => j === 0 ? 0 : bt.bTx },
+      { lab: "On the bus", get: (j, bt) => j === 0 ? 0 : bt.bus }
+    ];
+    rows.forEach(rw => {
+      h += '<div class="ay-can-row"><span class="ay-can-lab">' + rw.lab + "</span>";
+      for (let j = 0; j < 12; j++) {
+        const bt = j === 0 ? null : sim.bits[j - 1];
+        const v = rw.get(j, bt);
+        let cls = "";
+        if (v === null) cls = "off";
+        else if (v === 0) cls = "dom";
+        if (j === can.pos) cls += " cur";
+        else if (j > can.pos) cls += " future";
+        h += canCell(v === null ? "—" : String(v), cls.trim());
+      }
+      h += "</div>";
+    });
+    canSec.querySelector("#ay-can-grid").innerHTML = h;
+    const st = canSec.querySelector("#ay-can-state");
+    const winName = arb.winner === "A" ? "Node A (" + idA + ")" : "Node B (" + idB + ")";
+    const loseName = arb.loser === "A" ? "Node A (" + idA + ")" : "Node B (" + idB + ")";
+    let msg;
+    if (can.pos === 0) msg = "Start of frame: both nodes pull the bus dominant together. One start bit is one start bit: arbitration has nothing to separate yet. Step into the identifier.";
+    else if (can.pos <= 11) {
+      const i = can.pos - 1, bt = sim.bits[i], bitName = "identifier bit " + (10 - i) + " (worth " + (1 << (10 - i)) + ")";
+      if (arb.loseBit === -1) msg = "Bit " + bitName + ": both send " + bt.bus + ". Identical identifiers so far — with identical identifiers all the way, arbitration never separates them at all.";
+      else if (i < arb.loseBit) msg = "Bit " + bitName + ": both send " + bt.bus + ", the identifiers still agree, so both keep transmitting and both keep listening.";
+      else if (i === arb.loseBit) msg = "Bit " + bitName + ": " + winName + " sends 0, " + loseName + " sends 1 — and the bus reads 0, because dominant wins. " + loseName + " sent a recessive 1 and read back a dominant 0, so it loses arbitration at this exact bit: its transmitter switches off, and it spends the rest of this frame as a receiver. " + winName + " has noticed nothing: the bus bit is the bit it sent.";
+      else msg = "Bit " + bitName + ": only " + winName + " is transmitting now (" + bt.bus + "). " + loseName + " is listening to the frame that beat it, waiting for the bus to go idle so it can try again.";
+    } else {
+      msg = arb.loseBit === -1
+        ? "The whole identifier is out and arbitration never fired: identical identifiers cannot be separated on the wire. CAN gives every message on a bus a unique identifier for exactly this reason — two nodes with the same ID and different data would collide in the data field, where there is no arbitration, only error frames."
+        : "The identifier is out and " + winName + " owns the bus. It continues with the control field, its data and its CRC exactly as if it were alone, and its frame is complete and valid: arbitration cost no bits and corrupted nothing. When the bus goes idle, " + loseName + " automatically sends its frame again — the retry is built into the protocol.";
+    }
+    st.textContent = msg;
+  }
+  function canStop() {
+    if (can.timer) { clearInterval(can.timer); can.timer = null; }
+    can.running = false;
+    canSec.querySelector("#ay-can-play").textContent = "Run the arbitration ▸";
+  }
+  canSec.querySelector("#ay-can-step").addEventListener("click", () => { if (can.pos < 12) can.pos++; if (can.pos >= 12) canStop(); canRender(); });
+  canSec.querySelector("#ay-can-play").addEventListener("click", () => {
+    if (can.running) { canStop(); canRender(); return; }
+    if (can.pos >= 12) can.pos = 0;
+    can.running = true;
+    canSec.querySelector("#ay-can-play").textContent = "Pause";
+    can.timer = setInterval(() => {
+      if (can.pos < 12) can.pos++;
+      if (can.pos >= 12) canStop();
+      canRender();
+    }, 520);
+    canRender();
+  });
+  canSec.querySelector("#ay-can-reset").addEventListener("click", () => { canStop(); can.pos = 0; canRender(); });
+  canSec.querySelector("#ay-can-sel").addEventListener("change", e => { canStop(); can.pair = CAN_PAIRS[+e.target.value]; can.pos = 0; canRender(); });
+  (function canQuestion() {
+    can.answered = false;
+    ["ay-can-sel", "ay-can-step", "ay-can-play"].forEach(id => { canSec.querySelector("#" + id).disabled = true; });
+    const correct = "Node A keeps the bus; Node B drops out at the fifth identifier bit";
+    const opts = [correct, "Node B keeps the bus; Node A drops out at the fifth identifier bit", "Node A keeps the bus, but only after all eleven identifier bits are out", "Neither: the two frames collide and both are destroyed"];
+    canSec.querySelector("#ay-can-q").textContent = "Predict first: the bus goes idle and two nodes start in the same instant. Node A sends identifier 0x2A0, Node B sends 0x2C0. Who keeps the bus, and where does the loser drop out?";
+    optBtnsAY(canSec.querySelector("#ay-can-opts"), opts, i => {
+      can.answered = true;
+      ["ay-can-sel", "ay-can-step", "ay-can-play"].forEach(id => { canSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAY(canSec.querySelector("#ay-can-fb"), right, right
+        ? "A keeps the bus: 0x2A0 is the lower identifier. The two agree bit for bit until the fifth identifier bit (worth 64), where A sends a dominant 0 and B a recessive 1; the bus shows 0, B reads its own loss, and B is off the wire from the next bit. Step it and watch B's row go quiet at exactly that bit."
+        : "Node A: the lower identifier wins, and 0x2A0 < 0x2C0. The identifiers first differ at the fifth bit sent (worth 64): A drives dominant 0, B's recessive 1 loses on the wire, and B drops out there — no collision, and A's frame is untouched. Controls unlocked anyway.");
+      canRender();
+    });
+  })();
+  canSec.querySelector("#ay-can-verify").textContent = "Self-test at load: every one of the 2,048 identifiers is arbitrated against every one-bit-different rival (22,528 cases) and the winner and the losing bit are right every time; 5,000 random pairs all go to the lower identifier; and in a bit-level bus simulation the bus carries the winner's own bits at every position, so the winning frame is provably uncorrupted (window.__canBusCheck).";
+  canRender();
+
+  /* ================================================================
+     3) KEYPAD GHOSTING — the card (Logic & Circuits, chained
+     directly after the keypad-scan lab).
+     ================================================================ */
+  const GH_PRESET = ["0,0", "0,1", "1,0"];
+  const gh = { pressed: new Set(GH_PRESET), diodes: false, answered: false, row: 0, lastCols: [1, 1, 1, 1], decoded: [], scans: 0, log: [] };
+  const ghSec = document.createElement("section");
+  ghSec.className = "card stage-card"; ghSec.id = "ghostCard"; ghSec.style.marginTop = "16px";
+  ghSec.innerHTML =
+    "<h2>Keypad ghosting — the phantom fourth key</h2>" +
+    '<p class="what">The keypad scanner has a hole in it, and this lab walks into it. Hold down three keys that form three corners of a rectangle: <b>1</b>, <b>2</b> and <b>4</b> on the pad below, already pressed for you. No finger is anywhere near the fourth corner, <b>5</b>. Run the scan, and 5 reports anyway. Nothing is malfunctioning. While row R1 is driven low, current leaves column C1 through the pressed 2 key onto row R0, crosses R0 through the pressed 1 key onto column C0, and reaches the driven row through the pressed 4 key — so C1 sits low during R1\'s strobe exactly as if 5 were down. Three real switches close a loop around the rectangle, and to the scanner that loop <i>is</i> the fourth key. The two-pass debounce from the keypad lab cannot help: bounce is a reading that changes between passes, and this phantom is present, steady, on every pass, because the path is really there. The fix is hardware, not firmware: one <b>diode</b> per key, in series with each switch, so current may flow from a column to a row through a key but never back from a row to a column. The sneak path needs that one backward step, so with diodes fitted the phantom dies and the three real keys still read. Scan, then fit the diodes and scan again.</p>' +
+    '<div class="kp-grid" id="ay-gh-grid" role="group" aria-label="Keypad for the ghosting lab"></div>' +
+    '<div class="share-row"><button type="button" class="btn primary" id="ay-gh-step">Scan one row ▸</button>' +
+    '<button type="button" class="btn" id="ay-gh-full">Run full scan — all 4 rows</button>' +
+    '<button type="button" class="btn" id="ay-gh-diode">Diodes: none fitted</button>' +
+    '<button type="button" class="btn" id="ay-gh-reset">Reset — the rectangle, no diodes</button></div>' +
+    '<div class="ctrl-label" style="margin-top:12px">The scanner, live — raw reads, no debounce: the phantom survives debounce anyway</div>' +
+    '<div class="seq-state" id="ay-gh-state" style="margin-top:4px"></div>' +
+    '<div class="ac-trace" id="ay-gh-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ay-gh-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ay-gh-q"></span><span id="ay-gh-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ay-gh-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-ghlink="keypad">The scanner this lab extends — the 4x4 keypad lab →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: model the matrix as a graph, rows and columns as nodes and pressed keys as edges; a column reads low during row R\'s strobe exactly when the column is connected to R in that graph. Three corners of a rectangle put the fourth corner\'s column in the driven row\'s connected component, which is the whole phenomenon — no timing, no firmware, just connectivity. A series diode per key orients every edge from column to row (in this drive-low, pull-up scheme), so every path from a column reaches only the rows of keys actually pressed in that column, and connectivity collapses back to the pressed set: full n-key rollover. Diode-less matrices in real products either accept ghosting, or their firmware detects the rectangle and refuses the chord (blocking, sometimes called jamming), which trades phantom keys for dead ones. The gaming-keyboard specification "n-key rollover" is, at bottom, this lab: a diode per key.</p>';
+  const kpElAY = $AY("keypadCard");
+  if (kpElAY && kpElAY.parentNode) kpElAY.parentNode.insertBefore(ghSec, kpElAY.nextSibling);
+  else { const cv = $AY("circuitsView"); if (cv) cv.appendChild(ghSec); }
+  ghSec.querySelector("[data-ghlink='keypad']").addEventListener("click", () => { if (!clickMenuKeyAY("keypad-scan")) jumpAY("ghostCard"); });
+  const ghGrid = ghSec.querySelector("#ay-gh-grid");
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn kp-key";
+    b.textContent = GH_KEYS[r][c]; b.dataset.ghr = r; b.dataset.ghc = c;
+    b.setAttribute("aria-pressed", gh.pressed.has(r + "," + c) ? "true" : "false");
+    b.addEventListener("click", () => {
+      const k = r + "," + c;
+      if (gh.pressed.has(k)) gh.pressed.delete(k); else gh.pressed.add(k);
+      b.setAttribute("aria-pressed", gh.pressed.has(k) ? "true" : "false");
+      ghResetScan();
+    });
+    ghGrid.appendChild(b);
+  }
+  function ghResetScan() {
+    gh.decoded = []; gh.scans = 0; gh.log = []; gh.row = 0; gh.lastCols = [1, 1, 1, 1];
+    ghRender();
+  }
+  function ghPathText(path) {
+    if (!path || path.length < 2) return "";
+    let s = path[0][0] === "C" ? "column " + path[0] : "row " + path[0];
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1], b = path[i];
+      const r = a[0] === "R" ? a.slice(1) : b.slice(1), c = a[0] === "C" ? a.slice(1) : b.slice(1);
+      s += " → key '" + GH_KEYS[+r][+c] + "' → " + (b[0] === "C" ? "column " + b : "row " + b);
+    }
+    return s;
+  }
+  function ghRender() {
+    const host = ghSec.querySelector("#ay-gh-state"); host.innerHTML = "";
+    const decTxt = gh.decoded.length ? gh.decoded.map(d => d.ghost ? d.key + " — PHANTOM" : d.key).join(" · ") : "—";
+    const cells = [
+      ["R" + gh.row, "row driven low next", true],
+      [gh.lastCols.join(" "), "columns C0 C1 C2 C3 on the last scan (0 = pulled low)", gh.lastCols.some(v => v === 0)],
+      [decTxt, "keys the scanner reports", gh.decoded.length > 0],
+      [String(gh.scans), "row scans so far", false]
+    ];
+    cells.forEach(([v, role, on], idx) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      if (idx === 2 && gh.decoded.some(x => x.ghost)) { d.style.borderColor = "var(--red)"; d.style.boxShadow = "inset 0 0 0 1px var(--red)"; }
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    const tr = ghSec.querySelector("#ay-gh-trace");
+    if (!gh.log.length) tr.textContent = "Loaded and waiting, with the rectangle 1 · 2 · 4 held down and no diodes fitted. Run the full scan and watch the fourth corner appear; then fit the diodes and run it again.";
+    else {
+      let html = gh.log.slice(-6).join("<br>");
+      const g = gh.decoded.find(x => x.ghost);
+      if (g) {
+        const path = ghostPath(gh.pressed, g.r, g.c, gh.diodes);
+        html += "<br><b>Sneak path for the phantom '" + g.key + "':</b> " + ghPathText(path) + " (driven low). Three pressed switches make a loop around the rectangle, and the loop pulls the phantom's column down exactly as its own key would. The '" + g.key + "' switch itself is open the whole time.";
+      }
+      tr.innerHTML = html;
+    }
+    ghSec.querySelector("#ay-gh-verify").textContent = "Self-test at load: all " + GH_V.rectCases + " ways to hold three corners of a rectangle produce exactly the phantom fourth corner with no diodes, and exactly the three real keys with a diode per key; all " + GH_V.pairCases + " two-key chords, all 16 single keys, and the other " + (GH_V.tripleCases - GH_V.rectCases) + " three-key combinations scan clean either way (window.__keypadGhostCheck).";
+  }
+  function ghScanOneRow() {
+    const r = gh.row, cols = ghostScanRowOf(gh.pressed, r, gh.diodes);
+    gh.lastCols = cols; gh.scans++;
+    const lowNames = [];
+    for (let c = 0; c < 4; c++) if (cols[c] === 0) {
+      const k = r + "," + c, isGhost = !gh.pressed.has(k);
+      lowNames.push("C" + c + " low" + (isGhost ? " — PHANTOM key '" + GH_KEYS[r][c] + "'" : " — key '" + GH_KEYS[r][c] + "'"));
+      if (!gh.decoded.some(d => d.r === r && d.c === c)) gh.decoded.push({ r, c, key: GH_KEYS[r][c], ghost: isGhost });
+    }
+    gh.log.push("R" + r + " driven: columns " + cols.join("") + (lowNames.length ? " — " + lowNames.join("; ") : " — nothing reaches this row"));
+    gh.row = (gh.row + 1) % 4;
+    ghRender();
+  }
+  ghSec.querySelector("#ay-gh-step").addEventListener("click", ghScanOneRow);
+  ghSec.querySelector("#ay-gh-full").addEventListener("click", () => { for (let i = 0; i < 4; i++) ghScanOneRow(); });
+  ghSec.querySelector("#ay-gh-diode").addEventListener("click", e => {
+    gh.diodes = !gh.diodes;
+    e.target.textContent = gh.diodes ? "Diodes: one per key fitted" : "Diodes: none fitted";
+    ghResetScan();
+  });
+  ghSec.querySelector("#ay-gh-reset").addEventListener("click", e => {
+    gh.pressed = new Set(GH_PRESET); gh.diodes = false;
+    ghSec.querySelector("#ay-gh-diode").textContent = "Diodes: none fitted";
+    ghGrid.querySelectorAll(".kp-key").forEach(b => b.setAttribute("aria-pressed", gh.pressed.has(b.dataset.ghr + "," + b.dataset.ghc) ? "true" : "false"));
+    ghResetScan();
+  });
+  (function ghQuestion() {
+    gh.answered = false;
+    ["ay-gh-step", "ay-gh-full", "ay-gh-diode"].forEach(id => { ghSec.querySelector("#" + id).disabled = true; });
+    const correct = "'1', '2', '4' and '5' — a fourth key reports that nobody is pressing";
+    const opts = ["'1', '2' and '4' — three keys down, three keys reported", correct, "'1' and '4' only — '2' is cancelled by sharing a column", "Nothing at all — three keys at once jams the scanner"];
+    ghSec.querySelector("#ay-gh-q").textContent = "Predict first: keys '1', '2' and '4' are held down together, the three corners of a rectangle, and no diodes are fitted. The scanner runs its full scan. What does it report?";
+    optBtnsAY(ghSec.querySelector("#ay-gh-opts"), opts, i => {
+      gh.answered = true;
+      ["ay-gh-step", "ay-gh-full", "ay-gh-diode"].forEach(id => { ghSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAY(ghSec.querySelector("#ay-gh-fb"), right, right
+        ? "Four keys: while R1 is driven, a sneak path through 2, 1 and 4 pulls C1 low, so the scanner also reports '5', the corner nobody touched. Run the full scan: the phantom is listed with its path traced. Then fit the diodes and run it again — the loop needs one backward step through a key, the diode forbids it, and '5' is gone."
+        : "It reports a fourth key, '5': the three pressed corners close a loop (C1 through '2' to R0, through '1' to C0, through '4' to the driven R1), so C1 reads low on R1's strobe exactly as if '5' were pressed. Debounce cannot filter it: the path is present on every pass. Controls unlocked anyway.");
+      ghRender();
+    });
+  })();
+  ghRender();
+
+  /* ---------------- MENU REGISTRATION + COUNT REBUILD ---------------- */
+  function addMenuItemAY(groupName, afterKey, spec) {
+    const list = $AY("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $AY("menuPanel"); if (p) p.hidden = true; const mb = $AY("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemAY("Logic & Circuits", "fp-mul", {
+    key: "fp-div", label: "Dividing floats — IEEE 754 step by step",
+    hint: "Sign by XOR, exponents subtract, significands divide into a quotient that never terminates, sticky bit and all: assemble a real 32-bit float quotient, and see why division has no rounding ties",
+    search: "ieee 754 floating point division float divide quotient significand normalize round nearest even sticky bit tie divide by zero infinity stepper simulator",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAY("fpDivCard"); }
+  });
+  addMenuItemAY("Logic & Circuits", "ps2-keyboard", {
+    key: "can-bus", label: "CAN bus arbitration — the lower ID wins the wire",
+    hint: "Two nodes transmit at once on a wired-AND bus: dominant bits win, the lower identifier keeps the bus, and the loser backs off mid-frame without corrupting anything",
+    search: "can bus arbitration dominant recessive wired-and identifier priority collision bit monitoring automotive network protocol timing diagram simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAY("canCard"); }
+  });
+  addMenuItemAY("Logic & Circuits", "keypad-scan", {
+    key: "keypad-ghost", label: "Keypad ghosting — the phantom fourth key",
+    hint: "Press three corners of a rectangle on the 4x4 matrix and a fourth key that nobody touched reports: trace the sneak current path, then fit a diode per key and watch the phantom die",
+    search: "keypad ghosting phantom key matrix sneak path diode n-key rollover rectangle chord blocking jamming matrix scanning fault simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAY("ghostCard"); }
+  });
+  (function rebuildCountsAY() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsAY = { total, counts };
+  })();
+})();
+</script>
+
+<style>
+/* ===== Round AY — CAN arbitration grid ===== */
+.ay-can-wrap{overflow-x:auto;margin:10px 0}
+.ay-can-row{display:flex;gap:4px;align-items:center;margin:3px 0}
+.ay-can-lab{min-width:96px;flex:none;font-size:12.5px;font-weight:700}
+.ay-can-cell{width:34px;flex:none;text-align:center;padding:5px 0;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--surface)}
+.ay-can-cell.head{background:transparent;border-color:transparent;font-weight:700;font-size:12px}
+.ay-can-cell.dom{background:var(--amber);border-color:var(--amber);color:#111;font-weight:700}
+.ay-can-cell.cur{outline:2px solid var(--red);outline-offset:1px}
+.ay-can-cell.future{opacity:.45}
+.ay-can-cell.off{opacity:.38;border-style:dashed}
+</style>
