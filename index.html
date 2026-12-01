@@ -37463,3 +37463,677 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
 .ay-can-cell.future{opacity:.45}
 .ay-can-cell.off{opacity:.38;border-style:dashed}
 </style>
+
+<style>
+/* ===== Round AZ — gray table, handshake grid, watchdog listing ===== */
+.az-table{border-collapse:collapse;margin:10px 0;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.az-table th,.az-table td{border:1px solid var(--border);padding:3px 8px;text-align:center}
+.az-table th{background:var(--surface);font-weight:700}
+.az-table tr.az-cur td{background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
+.az-flip{color:var(--red);font-weight:700}
+.az-hs-wrap{overflow-x:auto;margin:10px 0}
+.az-hs-row{display:flex;gap:4px;align-items:center;margin:3px 0}
+.az-hs-lab{min-width:52px;flex:none;font-size:12.5px;font-weight:700}
+.az-hs-cell{width:34px;flex:none;text-align:center;padding:5px 0;border:1px solid var(--border);border-radius:6px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface)}
+.az-hs-cell.head{background:transparent;border-color:transparent;font-weight:700;font-size:11.5px}
+.az-hs-cell.on{background:var(--amber);border-color:var(--amber);color:#111;font-weight:700}
+.az-hs-cell.cur{outline:2px solid var(--red);outline-offset:1px}
+.az-hs-cell.future{opacity:.4}
+.az-wd-list{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.55;margin:8px 0;overflow-x:auto}
+.az-wd-list .row{padding:1px 8px;border-radius:4px;white-space:pre}
+.az-wd-list .row.cur{background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
+.az-wd-list .kick{color:var(--green);font-weight:700}
+.az-wd-barwrap{height:10px;border:1px solid var(--border);border-radius:5px;overflow:hidden;margin-top:4px}
+.az-wd-bar{height:100%;background:var(--green)}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND AZ — three new labs:
+   1) gray-counter — "Gray-code counter — one bit at a time"
+      (Logic & Circuits, chained after the ripple vs synchronous
+      counters lab). A 4-bit binary counter and a Gray counter
+      step side by side: binary changes up to four bits on one
+      step (30 flips a cycle), Gray changes exactly one (16 a
+      cycle), because gray = b XOR (b >> 1). The bit that flips
+      at step n is the lowest set bit of n + 1 — the ruler
+      sequence, which is exactly the next-state rule the D
+      flip-flops of the sequential pack would need. Verified at
+      load over the full 8-bit range: every Gray step flips one
+      bit, the inverse conversion always recovers the count, and
+      a sampler in another clock domain catching a transition
+      mid-flight can read any mixture of old and new bits — 16
+      possible values on the binary 7-to-8 step, only ever the
+      old or the new value on any Gray step. These are the
+      pointers the asynchronous FIFO runs on, and the code on
+      the rotary encoder's disk.
+   2) four-phase-handshake — "Four-phase handshake — a word
+      across with no shared clock" (Computer Architecture,
+      after the hardware FIFO lab). Two blocks, no common
+      clock, move a word by the return-to-zero interlock: REQ
+      rises, the receiver latches and raises ACK, REQ falls,
+      ACK falls. An impatient sender who drops REQ and moves
+      to the next word before the latch corrupts the transfer
+      silently: the receiver records whatever is on the bus
+      when it latches, so every word arrives shifted one slot
+      and the last slot reads the idle bus. Verified at load
+      over preset and 40 random word lists: the patient
+      protocol delivers every list exactly, in four events per
+      word, and a trace validator confirms the phase ordering;
+      the impatient protocol delivers exactly the shifted list
+      and the validator names the broken rule.
+   3) watchdog-timer — "Watchdog timer — kick it or the CPU
+      resets" (Computer Architecture, after the microprogrammed
+      SAP-1 lab). The site's SAP-1 instruction set with one
+      address stolen: address 15 is decoded to a watchdog
+      register, so STA 15 kicks instead of storing. The counter
+      falls by one per executed instruction; at zero the CPU
+      resets (PC and A cleared, RAM untouched — a watchdog
+      restarts the processor, not the data). Three programs:
+      a faithful loop kicking every 5 instructions, a long
+      loop with 153 instructions between kicks, and a hung
+      program that kicks once at boot and wedges. Verified at
+      load: the faithful loop survives 600 instructions at
+      timeout 8 but resets at timeout 4 (its gap is 5), the
+      long loop never completes a pass at timeout 40 (24
+      resets in 1000 instructions) and completes six passes
+      with no resets at timeout 200, the hung program resets
+      on schedule forever with its RAM marker intact, and a
+      STA to address 14 does not kick.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundAZ() {
+  const $AZ = id => document.getElementById(id);
+  function jumpAZ(id) { const el = id && $AZ(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyAZ(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function fbSetAZ(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsAZ(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function rngAZ(seed) { let a = seed >>> 0; return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  const popAZ = v => { let c = 0; v >>>= 0; while (v) { c += v & 1; v >>>= 1; } return c; };
+  const binAZ = (v, w) => (v >>> 0).toString(2).padStart(w, "0");
+  const hexAZ = (v, w) => (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) GRAY-CODE COUNTER — model first.
+     gray = b XOR (b >> 1); the inverse is a prefix XOR. Over a
+     full cycle of a 4-bit counter the binary code flips 30 bits
+     in total (the 7-to-8 and 15-to-0 steps flip all four), the
+     Gray code flips 16 — one per step, by construction. A
+     sampler in another clock domain that catches a transition
+     mid-flight reads each changing bit as old or new
+     independently, so a step that changes k bits has 2^k
+     possible readings: for Gray always 2 (the old value and
+     the new one — the only two safe answers), for binary up
+     to 16, every value in the range, most of them wrong.
+     ================================================================ */
+  const binToGray = n => (n ^ (n >> 1)) >>> 0;
+  function grayToBin(g) { let n = 0; while (g) { n ^= g; g >>= 1; } return n >>> 0; }
+  function possibleReadings(from, to, width) {
+    const diff = (from ^ to) >>> 0, pos = [];
+    for (let i = 0; i < width; i++) if (diff & (1 << i)) pos.push(i);
+    const out = new Set();
+    for (let s = 0; s < (1 << pos.length); s++) {
+      let v = from;
+      pos.forEach((p, j) => { if (s & (1 << j)) v |= (1 << p); else v &= ~(1 << p); });
+      out.add(v >>> 0);
+    }
+    return out;
+  }
+  function grayVerify() {
+    let oneBit = true, inverse = true, ruler = true;
+    for (let n = 0; n < 256; n++) {
+      if (popAZ(binToGray(n) ^ binToGray((n + 1) % 256)) !== 1) oneBit = false;
+      if (grayToBin(binToGray(n)) !== n) inverse = false;
+      if (n < 255) {
+        const flipBit = Math.log2(binToGray(n) ^ binToGray(n + 1));
+        let ctz = 0, m = n + 1; while ((m & 1) === 0) { ctz++; m >>= 1; }
+        if (flipBit !== ctz) ruler = false;
+      }
+    }
+    let cumBin = 0, cumGray = 0, sampleOk = true, worstBin = 0;
+    for (let n = 0; n < 16; n++) {
+      const m = (n + 1) % 16;
+      cumBin += popAZ(n ^ m); cumGray += popAZ(binToGray(n) ^ binToGray(m));
+      if (possibleReadings(binToGray(n), binToGray(m), 4).size !== 2) sampleOk = false;
+      worstBin = Math.max(worstBin, possibleReadings(n, m, 4).size);
+    }
+    const r78 = possibleReadings(7, 8, 4);
+    const sample78 = r78.size === 16 && [...Array(16).keys()].every(v => r78.has(v));
+    return { oneBit, inverse, ruler, cumBin, cumGray, sampleOk, worstBin, sample78,
+             pass: oneBit && inverse && ruler && cumBin === 30 && cumGray === 16 && sampleOk && worstBin === 16 && sample78 };
+  }
+  const GR_V = grayVerify();
+
+  /* ================================================================
+     2) FOUR-PHASE HANDSHAKE — model first.
+     The trace is a list of bus states after each event. In the
+     patient protocol each word takes four events and the
+     receiver latches at event 2, while its word is on the bus
+     and REQ is up. In the impatient protocol the sender drops
+     REQ and presents the next word (or the idle pattern 00
+     after the last) before the receiver's latch moment, so
+     the receiver records the following word in every slot.
+     The validator walks a trace checking the interlock: REQ
+     rises before ACK rises, ACK rises before REQ falls, REQ
+     falls before ACK falls, and DATA does not change while
+     REQ is up before the latch.
+     ================================================================ */
+  function hsTrace(words, skip) {
+    const events = [], received = [];
+    let data = null, req = 0, ack = 0;
+    const push = (label, phase, latched) => events.push({ step: events.length, data, req, ack, label, phase, latched: latched ? received.slice() : null });
+    words.forEach((w, i) => {
+      if (!skip) {
+        data = w; req = 1; push("Sender drives DATA = 0x" + hexAZ(w, 2) + " and raises REQ", "Phase 1 · REQ rises");
+        received.push(w); ack = 1; push("Receiver latches the word and raises ACK", "Phase 2 · latched, ACK rises", true);
+        req = 0; push("Sender sees ACK high and drops REQ", "Phase 3 · REQ falls");
+        data = null; ack = 0; push("Receiver sees REQ low and drops ACK — the bus is free for the next word", "Phase 4 · ACK falls");
+      } else {
+        data = w; req = 1; push("Sender drives DATA = 0x" + hexAZ(w, 2) + " and raises REQ", "Phase 1 · REQ rises");
+        const nxt = i + 1 < words.length ? words[i + 1] : 0x00;
+        data = nxt; req = 0; push("Impatient sender: REQ drops and the bus already carries " + (i + 1 < words.length ? "the next word, 0x" + hexAZ(nxt, 2) : "the idle pattern 0x00"), "Phase 2 skipped · REQ falls early");
+        received.push(nxt); ack = 1; push("Receiver latches now — it records what is on the bus, not what was offered", "Receiver latches late", true);
+        data = null; ack = 0; push("Receiver drops ACK. The transfer 'completes' — with the wrong word in this slot", "ACK falls · 'done', wrongly");
+      }
+    });
+    return { events, received };
+  }
+  function hsValidate(events) {
+    const broken = [];
+    let phase = 0, dataAtReq = null;
+    events.forEach(ev => {
+      if (ev.req === 1 && phase === 0) { phase = 1; dataAtReq = ev.data; }
+      else if (ev.req === 1 && phase === 1) {
+        if (ev.ack === 1) phase = 2;
+        if (ev.data !== dataAtReq && !broken.includes("data")) broken.push("data");
+      } else if (ev.req === 0 && phase === 1) {
+        if (!broken.includes("reqBeforeAck")) broken.push("reqBeforeAck");
+        phase = 0;
+      } else if (ev.req === 0 && phase === 2) { phase = 3; }
+      if (ev.ack === 0 && phase === 3) phase = 0;
+      if (ev.ack === 0 && phase === 2 && ev.req === 1) { if (!broken.includes("ackBeforeReq")) broken.push("ackBeforeReq"); phase = 1; }
+    });
+    return { ok: broken.length === 0, broken };
+  }
+  function hsVerify() {
+    const lists = [[0x48, 0x45, 0x4C, 0x4C, 0x4F], [0x11, 0x22, 0x33, 0x44], [0xA5], [0x00, 0xFF]];
+    const rng = rngAZ(20261201);
+    for (let t = 0; t < 40; t++) {
+      const n = 1 + Math.floor(rng() * 6), L = [];
+      for (let i = 0; i < n; i++) L.push(Math.floor(rng() * 256));
+      lists.push(L);
+    }
+    let goodOk = true, skipOk = true, validOk = true, validFailOk = true;
+    lists.forEach(L => {
+      const g = hsTrace(L, false);
+      if (JSON.stringify(g.received) !== JSON.stringify(L)) goodOk = false;
+      if (g.events.length !== 4 * L.length) goodOk = false;
+      const last = g.events[g.events.length - 1];
+      if (last.req !== 0 || last.ack !== 0) goodOk = false;
+      if (!hsValidate(g.events).ok) validOk = false;
+      const s = hsTrace(L, true);
+      const shifted = L.map((_, i) => i + 1 < L.length ? L[i + 1] : 0x00);
+      if (JSON.stringify(s.received) !== JSON.stringify(shifted)) skipOk = false;
+      const v = hsValidate(s.events);
+      if (v.ok || !v.broken.includes("reqBeforeAck")) validFailOk = false;
+    });
+    const hello = hsTrace([0x48, 0x45, 0x4C, 0x4C, 0x4F], true);
+    const helloDiffers = JSON.stringify(hello.received) !== JSON.stringify([0x48, 0x45, 0x4C, 0x4C, 0x4F]);
+    return { goodOk, skipOk, validOk, validFailOk, helloDiffers, lists: lists.length,
+             pass: goodOk && skipOk && validOk && validFailOk && helloDiffers };
+  }
+  const HS_V = hsVerify();
+
+  /* ================================================================
+     3) WATCHDOG TIMER — model first.
+     The SAP-1 of the assembler lab: opcodes LDA 0, ADD 1,
+     SUB 2, OUT 3, HLT 4, JMP 5, JZ 6, STA 7, instruction =
+     opcode << 4 | address, 16 bytes of RAM. One change:
+     address 15 is decoded to the watchdog register (the
+     address-decoding lab's trick), so STA 15 reloads the
+     watchdog instead of storing. Every other executed
+     instruction decrements it; at zero the CPU resets: PC
+     and A clear, the counter reloads, RAM is untouched.
+     ================================================================ */
+  const WD_OPS = ["LDA", "ADD", "SUB", "OUT", "HLT", "JMP", "JZ", "STA"];
+  function wdNew(prog, timeout) {
+    const ram = new Array(16).fill(0);
+    prog.bytes.forEach((b, i) => { ram[i] = b; });
+    Object.keys(prog.data || {}).forEach(k => { ram[+k] = prog.data[k]; });
+    return { ram, pc: 0, a: 0, wd: timeout, timeout, steps: 0, kicks: 0, resets: 0, outs: [], passes: 0,
+             sinceKick: 0, maxGap: 0, halted: false, passPc: prog.passPc };
+  }
+  function wdStep(st) {
+    if (st.halted) return "halted";
+    const instr = st.ram[st.pc] & 0xFF, op = instr >> 4, ad = instr & 0xF;
+    let next = (st.pc + 1) & 0xF, ev = null;
+    const isKick = op === 7 && ad === 15;
+    switch (op) {
+      case 0: st.a = st.ram[ad]; break;
+      case 1: st.a = (st.a + st.ram[ad]) & 0xFF; break;
+      case 2: st.a = (st.a - st.ram[ad]) & 0xFF; break;
+      case 3: st.outs.push(st.a); if (st.pc === st.passPc) st.passes++; break;
+      case 4: st.halted = true; break;
+      case 5: next = ad; break;
+      case 6: if (st.a === 0) next = ad; break;
+      case 7: if (!isKick) st.ram[ad] = st.a; break;
+    }
+    st.pc = next; st.steps++;
+    if (isKick) { st.wd = st.timeout; st.kicks++; st.maxGap = Math.max(st.maxGap, st.sinceKick); st.sinceKick = 0; ev = "kick"; }
+    else {
+      st.sinceKick++; st.wd--;
+      if (st.wd <= 0) { st.resets++; st.pc = 0; st.a = 0; st.wd = st.timeout; st.halted = false; ev = "reset"; }
+    }
+    return ev;
+  }
+  function wdRun(prog, timeout, steps) {
+    const st = wdNew(prog, timeout);
+    for (let i = 0; i < steps; i++) wdStep(st);
+    return st;
+  }
+  const WD_PROGS = [
+    { key: "faithful", name: "The faithful loop — kicks every pass",
+      bytes: [0x0C, 0x1D, 0x7C, 0x30, 0x7F, 0x50], data: { 12: 0, 13: 1 }, passPc: -1,
+      listing: ["LDA 12   ; A ← counter", "ADD 13   ; A ← A + 1", "STA 12   ; counter ← A", "OUT      ; show it", "STA 15   ; KICK", "JMP 0"],
+      blurb: "Counts up forever and kicks at the bottom of every pass: five instructions between kicks, so any timeout of 5 or more keeps it alive indefinitely." },
+    { key: "longloop", name: "The long loop — 153 instructions between kicks",
+      bytes: [0x7F, 0x0D, 0x7C, 0x0C, 0x2E, 0x7C, 0x68, 0x53, 0x30, 0x50], data: { 12: 0, 13: 30, 14: 1 }, passPc: 8,
+      listing: ["STA 15   ; KICK", "LDA 13   ; A ← 30", "STA 12   ; work ← 30", "LDA 12   ; loop: A ← work", "SUB 14   ; A ← A − 1", "STA 12   ; work ← A", "JZ 8     ; finished?", "JMP 3", "OUT      ; one pass complete", "JMP 0"],
+      blurb: "Kicks once, then settles into a 30-turn countdown before it can kick again: 153 instructions between kicks. A timeout under 153 resets it mid-count, every pass, forever." },
+    { key: "hung", name: "The hung program — wedged in a jump to itself",
+      bytes: [0x7F, 0x51], data: { 12: 0x5A }, passPc: -1,
+      listing: ["STA 15   ; KICK (at boot)", "JMP 1    ; wedged: jumps to itself forever"],
+      blurb: "The crash every watchdog exists for: it booted, kicked once, and wedged. Nothing in the program will ever kick again. Watch the resets pile up — and note RAM[12] = 0x5A survives every one of them." }
+  ];
+  function wdVerify() {
+    const a8 = wdRun(WD_PROGS[0], 8, 600);
+    const aOk = a8.resets === 0 && a8.outs.length >= 50 && a8.maxGap === 5;
+    const a4 = wdRun(WD_PROGS[0], 4, 600);
+    const aEdgeOk = a4.resets >= 10;
+    const b40 = wdRun(WD_PROGS[1], 40, 1000);
+    const bTripOk = b40.resets >= 10 && b40.passes === 0;
+    const b200 = wdRun(WD_PROGS[1], 200, 1000);
+    const bOkOk = b200.resets === 0 && b200.passes >= 3 && b200.maxGap === 153;
+    const c40 = wdRun(WD_PROGS[2], 40, 200);
+    const cOk = c40.resets >= 4 && c40.ram[12] === 0x5A && c40.outs.length === 0;
+    const noKick = wdRun({ bytes: [0x7E, 0x51], data: {}, passPc: -1 }, 40, 200);
+    const kickAddrOk = noKick.resets >= 4;
+    return { aOk, aEdgeOk, bTripOk, bOkOk, cOk, kickAddrOk,
+             gaps: { a: a8.maxGap, b: b200.maxGap },
+             resets: { a8: a8.resets, a4: a4.resets, b40: b40.resets, b200: b200.resets, c40: c40.resets },
+             passes: { b40: b40.passes, b200: b200.passes },
+             pass: aOk && aEdgeOk && bTripOk && bOkOk && cOk && kickAddrOk };
+  }
+  const WD_V = wdVerify();
+
+  window.__grayCounter = { toGray: binToGray, toBin: grayToBin, readings: possibleReadings, verify: grayVerify };
+  window.__handshake = { trace: hsTrace, validate: hsValidate, verify: hsVerify };
+  window.__watchdog = { newCpu: wdNew, step: wdStep, run: wdRun, programs: WD_PROGS, ops: WD_OPS, verify: wdVerify };
+  try {
+    window.__grayCounterCheck = GR_V;
+    window.__handshakeCheck = HS_V;
+    window.__watchdogCheck = WD_V;
+    window.__roundAZSelfTest = { gray: GR_V, handshake: HS_V, watchdog: WD_V };
+    const bad = Object.keys(window.__roundAZSelfTest).filter(k => !window.__roundAZSelfTest[k].pass);
+    if (bad.length && window.console) console.warn("[Round AZ self-test] failures:", bad);
+  } catch (e) { window.__roundAZSelfTest = { error: String(e && e.message || e) }; }
+
+  /* ================================================================
+     1) GRAY-CODE COUNTER — the card (Logic & Circuits, chained
+     after the ripple vs synchronous counters lab).
+     ================================================================ */
+  const gy = { n: 0, cumBin: 0, cumGray: 0, lastBinFlips: 0, lastGrayFlips: 0, answered: false };
+  const gySec = document.createElement("section");
+  gySec.className = "card stage-card"; gySec.id = "grayCard"; gySec.style.marginTop = "16px";
+  gySec.innerHTML =
+    "<h2>Gray-code counter — one bit at a time</h2>" +
+    '<p class="what">A binary counter is a liar at the moment it changes: stepping from 7 to 8, <b>0111 becomes 1000 and all four bits move at once</b>, each in its own few nanoseconds. Anything sampling the count in another clock domain at that instant reads a mixture of old and new bits — any value from 0 to 15, most of them wrong. The <b>Gray code</b> is the fix the rotary encoder\'s disk already uses: count in the code <b>gray = binary XOR (binary shifted right by one)</b>, and neighbours differ in <b>exactly one bit</b>, so a mid-change sample can only ever return the old count or the new one. The register still lives in the same D flip-flops — only the next-state logic changes, and the bit that flips at each step is always the lowest set bit of the incoming count (0, 1, 0, 2, 0, 1, 0, 3…: the ruler sequence). These single-bit steps are also why the asynchronous FIFO\'s pointers are Gray-coded: a pointer that changes one bit at a time can be carried across a clock domain safely. Step both counters through a full cycle and count the flips: binary spends 30, Gray spends 16.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="az-gy-step">Step the counters ▸</button><button type="button" class="btn" id="az-gy-run">Run the full cycle ▸</button><button type="button" class="btn" id="az-gy-reset">Reset</button></div>' +
+    '<div class="seq-state" id="az-gy-state" style="margin-top:6px"></div>' +
+    '<div id="az-gy-tablewrap" style="overflow-x:auto"></div>' +
+    '<div class="ac-trace" id="az-gy-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="az-gy-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="az-gy-q"></span><span id="az-gy-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="az-gy-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-gylink="ripple">The counters this lab recodes — ripple vs synchronous →</button><button type="button" class="btn" data-gylink="quad">The same code on a disk — the quadrature encoder →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the binary-reflected Gray code is g = b ⊕ (b ≫ 1), inverted by the prefix XOR b = g ⊕ (g ≫ 1) ⊕ (g ≫ 2) ⊕ … Consecutive codewords have Hamming distance 1, including across the wrap from 15 back to 0. The position of the single flipped bit at step n is the 2-adic valuation of n + 1 — the ruler function — so a Gray counter built from D flip-flops toggles Q<sub>i</sub> exactly when the incoming binary count has the form …0111 with its lowest set bit at position i. For clock-domain crossing the guarantee is the point: a synchroniser sampling a changing Gray word resolves to one of the two adjacent counts, an error of at most one step, while a changing binary word can resolve to any of the 2<sup>k</sup> mixtures of its k moving bits.</p>';
+  const rsElAZ = $AZ("rippleSyncCard");
+  if (rsElAZ && rsElAZ.parentNode) rsElAZ.parentNode.insertBefore(gySec, rsElAZ.nextSibling);
+  else { const cv = $AZ("circuitsView"); if (cv) cv.appendChild(gySec); }
+  gySec.querySelector("[data-gylink='ripple']").addEventListener("click", () => { if (!clickMenuKeyAZ("ripple-sync")) jumpAZ("grayCard"); });
+  gySec.querySelector("[data-gylink='quad']").addEventListener("click", () => { if (!clickMenuKeyAZ("quad-encoder")) jumpAZ("grayCard"); });
+  function gyBitsHTML(v, flipMask) {
+    return binAZ(v, 4).split("").map((ch, i) => {
+      const bitPos = 3 - i;
+      return (flipMask & (1 << bitPos)) ? '<span class="az-flip">' + ch + "</span>" : ch;
+    }).join("");
+  }
+  function gyRender() {
+    const n = gy.n, m = (n + 1) % 16;
+    const host = gySec.querySelector("#az-gy-state"); host.innerHTML = "";
+    const cells = [
+      [String(n) + " → " + m, "count step (next: " + m + ")", true],
+      [binAZ(n, 4) + " → " + binAZ(m, 4), "binary count, this step", false],
+      [binAZ(binToGray(n), 4) + " → " + binAZ(binToGray(m), 4), "Gray count, this step", false],
+      [gy.lastBinFlips + " / " + gy.lastGrayFlips, "bits flipped on the last step (binary / Gray)", gy.lastGrayFlips === 1 && gy.answered],
+      [gy.cumBin + " / " + gy.cumGray, "flips so far this cycle (binary / Gray)", false],
+      [String(possibleReadings(n, m, 4).size) + " / 2", "values a foreign clock can sample mid-step (binary / Gray)", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    let th = '<table class="az-table"><tr><th>step</th><th>binary</th><th>flips</th><th>Gray</th><th>flips</th></tr>';
+    for (let t = 0; t < 16; t++) {
+      const u = (t + 1) % 16;
+      const bf = t ^ u, gf = binToGray(t) ^ binToGray(u);
+      th += "<tr" + (t === n ? ' class="az-cur"' : "") + "><td>" + t + " → " + u + "</td><td>" + gyBitsHTML(u, bf) + "</td><td>" + popAZ(bf) + "</td><td>" + gyBitsHTML(binToGray(u), gf) + "</td><td>" + popAZ(gf) + "</td></tr>";
+    }
+    th += "</table>";
+    gySec.querySelector("#az-gy-tablewrap").innerHTML = th;
+    const tr = gySec.querySelector("#az-gy-trace");
+    if (gy.lastGrayFlips === 0 && gy.cumBin === 0) tr.textContent = "Loaded paused at 0. Step the counters: the red bits are the ones that change on each step. Watch the 7 → 8 row — binary changes everything at once; Gray changes one bit.";
+    else {
+      const rd = possibleReadings(n, m, 4);
+      tr.innerHTML = "Next step " + n + " → " + m + ": a sampler in another clock domain catching the binary count mid-change can read <b>any of " + rd.size + " values</b> (" + [...rd].sort((a, b) => a - b).join(", ") + "); catching the Gray count it can read only <b>" + binToGray(n) + " or " + binToGray(m) + "</b> — the count it was, or the count it now is.";
+    }
+    gySec.querySelector("#az-gy-verify").textContent = "Self-test at load: across the full 8-bit range every Gray step flips exactly one bit and the inverse conversion recovers all 256 counts; over this 4-bit cycle the binary counter flips " + GR_V.cumBin + " bits against Gray's " + GR_V.cumGray + ", and a mid-change sampler faces up to " + GR_V.worstBin + " possible binary readings against always 2 for Gray (window.__grayCounterCheck).";
+  }
+  function gyStep() {
+    const n = gy.n, m = (n + 1) % 16;
+    gy.lastBinFlips = popAZ(n ^ m); gy.lastGrayFlips = popAZ(binToGray(n) ^ binToGray(m));
+    gy.cumBin += gy.lastBinFlips; gy.cumGray += gy.lastGrayFlips;
+    gy.n = m;
+    if (m === 0) { gy.cumBin = 0; gy.cumGray = 0; }
+    gyRender();
+  }
+  gySec.querySelector("#az-gy-step").addEventListener("click", gyStep);
+  gySec.querySelector("#az-gy-run").addEventListener("click", () => { for (let i = 0; i < 16; i++) gyStep(); });
+  gySec.querySelector("#az-gy-reset").addEventListener("click", () => { gy.n = 0; gy.cumBin = 0; gy.cumGray = 0; gy.lastBinFlips = 0; gy.lastGrayFlips = 0; gyRender(); });
+  (function gyQuestion() {
+    gy.answered = false;
+    ["az-gy-step", "az-gy-run"].forEach(id => { gySec.querySelector("#" + id).disabled = true; });
+    const correct = "Four bits in binary, exactly one in Gray";
+    const opts = ["One bit in binary, one in Gray — the codes only differ in order", correct, "Four bits in binary, four in Gray — the wrap is the wrap", "Two bits in binary, one in Gray"];
+    gySec.querySelector("#az-gy-q").textContent = "Predict first: the counters step from 7 to 8 — binary 0111 becomes 1000. How many bits change on that step in the binary count, and how many in the Gray count?";
+    optBtnsAZ(gySec.querySelector("#az-gy-opts"), opts, i => {
+      gy.answered = true;
+      ["az-gy-step", "az-gy-run"].forEach(id => { gySec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAZ(gySec.querySelector("#az-gy-fb"), right, right
+        ? "Four and one: 0111 → 1000 flips every binary bit, while the Gray step 0100 → 1100 flips only the top one. That is the whole point of the code — a sampler catching the change can be wrong by one count, never by eight. Step through and watch the red bits."
+        : "Four in binary, one in Gray: 0111 → 1000 turns every bit over, but the Gray codewords 0100 and 1100 differ only in the top bit — as every pair of neighbours does. Controls unlocked anyway: step through and count the red bits yourself.");
+      gyRender();
+    });
+  })();
+  gyRender();
+
+  /* ================================================================
+     2) FOUR-PHASE HANDSHAKE — the card (Computer Architecture,
+     after the hardware FIFO lab).
+     ================================================================ */
+  const HS_SOURCES = [
+    { name: "HELLO as bytes — 48 45 4C 4C 4F", words: [0x48, 0x45, 0x4C, 0x4C, 0x4F] },
+    { name: "A hex sequence — 11 22 33 44", words: [0x11, 0x22, 0x33, 0x44] },
+    { name: "Generate five words for me", words: null }
+  ];
+  const hs = { words: HS_SOURCES[0].words.slice(), skip: false, trace: null, idx: 0, answered: false };
+  const hsSec = document.createElement("section");
+  hsSec.className = "card stage-card"; hsSec.id = "handshakeCard"; hsSec.style.marginTop = "16px";
+  hsSec.innerHTML =
+    "<h2>Four-phase handshake — a word across with no shared clock</h2>" +
+    '<p class="what">The FIFO lab moved words between a producer and a consumer that shared a clock, so a single edge could mean "take it now". These two blocks share <b>no clock at all</b> — different crystals, different speeds — so the word itself has to carry its own timing. The <b>four-phase (return-to-zero) handshake</b> does it with two wires: <b>phase 1</b>, the sender puts the word on the data bus and raises <b>REQ</b>; <b>phase 2</b>, the receiver latches the word and raises <b>ACK</b>; <b>phase 3</b>, the sender, seeing ACK, drops REQ; <b>phase 4</b>, the receiver, seeing REQ low, drops ACK. Only when both wires are back at zero is the bus free for the next word — no edge is ever reused, so neither side can mistake an old signal for a new one. This is the mechanism underneath the clocked links you have already stepped through: the UART\'s start bit and the PS/2 clock line are other answers to the same question, "how does the receiver know the word is valid <i>now</i>?" Then break it: set the sender impatient and it drops REQ and presents the next word <b>before the receiver has latched</b>. Nothing signals an error. The receiver simply records whatever is on the bus when it gets there — every word shifted one slot, and the last slot reading the idle bus.</p>' +
+    '<div class="tool-controls"><label>Words to send <select id="az-hs-sel" class="rx-sel">' +
+    HS_SOURCES.map((s, i) => '<option value="' + i + '">' + s.name + "</option>").join("") +
+    '</select></label><button type="button" class="btn" id="az-hs-fault">Sender: patient — waits for ACK</button></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="az-hs-step">Step one phase ▸</button><button type="button" class="btn" id="az-hs-run">Run the whole transfer ▸</button><button type="button" class="btn" id="az-hs-reset">Reset</button></div>' +
+    '<div class="az-hs-wrap" id="az-hs-grid"></div>' +
+    '<div class="seq-state" id="az-hs-state" style="margin-top:6px"></div>' +
+    '<div class="ac-trace" id="az-hs-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="az-hs-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="az-hs-q"></span><span id="az-hs-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="az-hs-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-hslink="fifo">The same journey inside one clock domain — the hardware FIFO →</button></div>' +
+    '<p class="cp-formal adv-only">Formally this is the four-phase return-to-zero protocol for bundled data: the sender guarantees the data is stable before REQ rises and holds it until ACK rises (the bundling constraint), and the four transitions REQ↑, ACK↑, REQ↓, ACK↓ form a closed interlock in which each side\'s next move is caused by the other\'s last one, so the transfer is correct at any relative speed — delay-insensitive in its control, which is exactly what two blocks with unrelated clocks need. Skipping phase 2\'s wait breaks the bundling constraint: the data is withdrawn before the latch, and because the protocol has no error channel, the corruption is silent and systematic — a shift of the whole stream, not a random glitch.</p>';
+  const ffElAZ = $AZ("fifoCard");
+  if (ffElAZ && ffElAZ.parentNode) ffElAZ.parentNode.insertBefore(hsSec, ffElAZ.nextSibling);
+  else { const cv = $AZ("circuitsView"); if (cv) cv.appendChild(hsSec); }
+  hsSec.querySelector("[data-hslink='fifo']").addEventListener("click", () => { if (!clickMenuKeyAZ("fifo-lab")) jumpAZ("handshakeCard"); });
+  function hsRebuild() {
+    hs.trace = hsTrace(hs.words, hs.skip);
+    hs.idx = 0;
+    hsRender();
+  }
+  function hsRender() {
+    const evs = hs.trace.events;
+    const shown = evs.slice(0, hs.idx);
+    const cur = shown.length ? shown[shown.length - 1] : null;
+    let g = '<div class="az-hs-row"><span class="az-hs-lab"></span>' + evs.map((e, j) => '<span class="az-hs-cell head">' + (j + 1) + "</span>").join("") + "</div>";
+    const rowFor = (label, fn, isData) => {
+      let r = '<div class="az-hs-row"><span class="az-hs-lab">' + label + "</span>";
+      evs.forEach((e, j) => {
+        const v = fn(e);
+        let cls = "az-hs-cell";
+        if (j >= hs.idx) cls += " future";
+        if (j === hs.idx - 1) cls += " cur";
+        if (!isData && v === 1) cls += " on";
+        r += '<span class="' + cls + '">' + (isData ? (v === null ? "––" : hexAZ(v, 2)) : v) + "</span>";
+      });
+      return r + "</div>";
+    };
+    g += rowFor("DATA", e => e.data, true) + rowFor("REQ", e => e.req, false) + rowFor("ACK", e => e.ack, false);
+    hsSec.querySelector("#az-hs-grid").innerHTML = g;
+    let latched = [];
+    shown.forEach(e => { if (e.latched) latched = e.latched; });
+    const host = hsSec.querySelector("#az-hs-state"); host.innerHTML = "";
+    const done = hs.idx >= evs.length;
+    const match = JSON.stringify(latched) === JSON.stringify(hs.words.slice(0, latched.length));
+    const cells = [
+      [cur ? cur.phase : "idle — both wires at zero", "where the transfer stands", hs.idx > 0],
+      [hs.words.map(w => hexAZ(w, 2)).join(" "), "words the sender means to send", false],
+      [latched.length ? latched.map(w => hexAZ(w, 2)).join(" ") : "—", "words the receiver has recorded", latched.length > 0],
+      [done ? (JSON.stringify(latched) === JSON.stringify(hs.words) ? "exact — every word arrived" : "CORRUPT — the stream shifted") : (match ? "so far, exact" : "already wrong"), "verdict", done && JSON.stringify(latched) !== JSON.stringify(hs.words)]
+    ];
+    cells.forEach(([v, role, on], ix) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      if (ix === 3 && done && JSON.stringify(latched) !== JSON.stringify(hs.words)) { d.style.borderColor = "var(--red)"; d.style.boxShadow = "inset 0 0 0 1px var(--red)"; }
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    const tr = hsSec.querySelector("#az-hs-trace");
+    if (!shown.length) tr.textContent = "Loaded paused, both wires at zero. Step the phases: one event per press, and the trace diagram grows a column per event. Then make the sender impatient and run it again.";
+    else tr.innerHTML = shown.slice(-4).map(e => "<b>" + (e.step + 1) + ".</b> " + e.label).join("<br>");
+    hsSec.querySelector("#az-hs-verify").textContent = "Self-test at load: the patient protocol delivers all " + HS_V.lists + " test word lists exactly (preset lists plus seeded random ones), four events per word, wires back at zero, and the phase-ordering validator passes every trace; the impatient protocol delivers exactly the shifted list every time and the validator names the broken rule — REQ fell before ACK rose (window.__handshakeCheck).";
+  }
+  hsSec.querySelector("#az-hs-step").addEventListener("click", () => { if (hs.idx < hs.trace.events.length) { hs.idx++; hsRender(); } });
+  hsSec.querySelector("#az-hs-run").addEventListener("click", () => { hs.idx = hs.trace.events.length; hsRender(); });
+  hsSec.querySelector("#az-hs-reset").addEventListener("click", hsRebuild);
+  hsSec.querySelector("#az-hs-fault").addEventListener("click", e => {
+    hs.skip = !hs.skip;
+    e.target.textContent = hs.skip ? "Sender: impatient — skips the wait for ACK" : "Sender: patient — waits for ACK";
+    hsRebuild();
+  });
+  hsSec.querySelector("#az-hs-sel").addEventListener("change", e => {
+    const s = HS_SOURCES[+e.target.value];
+    if (s.words) hs.words = s.words.slice();
+    else { const r = rngAZ(20261201); hs.words = []; for (let i = 0; i < 5; i++) hs.words.push(Math.floor(r() * 256)); }
+    hsRebuild();
+  });
+  (function hsQuestion() {
+    hs.answered = false;
+    ["az-hs-step", "az-hs-run", "az-hs-fault"].forEach(id => { hsSec.querySelector("#" + id).disabled = true; });
+    const correct = "The next word — the receiver records whatever is on the bus when it latches";
+    const opts = ["The word that was offered — the receiver remembers it", correct, "Nothing — the transfer aborts and raises an error", "The offered word, twice — once early, once on time"];
+    hsSec.querySelector("#az-hs-q").textContent = "Predict first: the sender is impatient. It raises REQ with the first word, then drops REQ and puts the second word on the bus before the receiver has latched. A moment later the receiver latches. What has it recorded for the first word?";
+    optBtnsAZ(hsSec.querySelector("#az-hs-opts"), opts, i => {
+      hs.answered = true;
+      ["az-hs-step", "az-hs-run", "az-hs-fault"].forEach(id => { hsSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAZ(hsSec.querySelector("#az-hs-fb"), right, right
+        ? "The next word. The receiver has no memory of what was offered — it samples the bus at its latch moment, and by then the bus carries word two. Every slot shifts the same way, the last slot reads the idle bus, and no error is signalled anywhere. Set the sender impatient and watch the verdict cell."
+        : "It records the next word: a latch captures the bus as it is at the latch moment, not as it was when REQ rose. The whole stream shifts by one slot, the last slot reads the idle 00, and the protocol reports nothing wrong. Controls unlocked anyway.");
+      hsRender();
+    });
+  })();
+  hsRebuild();
+
+  /* ================================================================
+     3) WATCHDOG TIMER — the card (Computer Architecture, after
+     the microprogrammed SAP-1 lab).
+     ================================================================ */
+  const wd = { prog: WD_PROGS[1], timeout: 40, st: null, log: [], answered: false };
+  const wdSec = document.createElement("section");
+  wdSec.className = "card stage-card"; wdSec.id = "watchdogCard"; wdSec.style.marginTop = "16px";
+  wdSec.innerHTML =
+    "<h2>Watchdog timer — kick it or the CPU resets</h2>" +
+    '<p class="what">The interval timer asks the CPU to do something periodically. The <b>watchdog</b> is its stricter sibling: it <i>punishes</i> the CPU that stops doing it. This is the SAP-1 from the assembler lab with one address stolen by the address decoder: <b>address 15 is the watchdog register</b>, so <b>STA 15 kicks the watchdog</b> — reloads its counter — instead of storing. The counter falls by one for <b>every executed instruction</b>, and the program\'s main loop is expected to pass a kick long before it empties. If it reaches zero, the watchdog stops asking: the CPU is <b>reset</b> — PC back to address 0, accumulator cleared, counter reloaded — and execution starts over from the top. RAM is <b>not</b> cleared: a watchdog restarts the processor, not the data, which is how the machine can tell "I have been reset three times" from "I just powered on". A hung program is converted from a silent corpse into a machine that visibly restarts forever; a healthy program never notices the watchdog exists. The whole design question is the timeout: shorter than the longest legitimate stretch between kicks and even good code resets; longer than a hang you can tolerate and the corpse sits dead while the counter dawdles.</p>' +
+    '<div class="tool-controls"><label>Program <select id="az-wd-sel" class="rx-sel">' +
+    WD_PROGS.map((p, i) => '<option value="' + i + '"' + (i === 1 ? " selected" : "") + ">" + p.name + "</option>").join("") +
+    '</select></label><label>Watchdog timeout <select id="az-wd-timeout" class="rx-sel"><option value="8">8 instructions</option><option value="40" selected>40 instructions</option><option value="200">200 instructions</option></select></label></div>' +
+    '<p id="az-wd-blurb" style="font-size:13.5px;margin:6px 0"></p>' +
+    '<div class="az-wd-list" id="az-wd-listing"></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="az-wd-step">Step one instruction ▸</button><button type="button" class="btn" id="az-wd-run">Run 250 instructions ▸</button><button type="button" class="btn" id="az-wd-reset">Reset the CPU</button></div>' +
+    '<div class="seq-state" id="az-wd-state" style="margin-top:6px"></div>' +
+    '<div class="ctrl-label" style="margin-top:8px">Watchdog counter</div><div class="az-wd-barwrap"><div class="az-wd-bar" id="az-wd-bar"></div></div>' +
+    '<div class="ac-trace" id="az-wd-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="az-wd-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="az-wd-q"></span><span id="az-wd-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="az-wd-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-wdlink="timer">The timer this one disciplines — the programmable interval timer →</button><button type="button" class="btn" data-wdlink="micro">The CPU it guards — the microprogrammed SAP-1 →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the watchdog is a down-counter in the reset path, reloaded only by an explicit write to its decoded address, so liveness of the whole system is reduced to one checkable obligation — the main loop must reach the kick with period strictly less than the timeout, under the worst path, not the average one. Two rules of practice follow. The kick must live in the loop being guarded, never in a timer interrupt: an interrupt can keep kicking faithfully on behalf of a main loop that died hours ago. And the reset must preserve enough state (here, all of RAM) for the restarted program to distinguish a watchdog reset from a cold boot, or every recovery begins by re-asking questions the machine already answered. Real supervisors add a window — kicking too early is also a fault — but the plain watchdog here is the form inside nearly every microcontroller you will ever ship code to.</p>';
+  const mcElAZ = $AZ("microCard");
+  if (mcElAZ && mcElAZ.parentNode) mcElAZ.parentNode.insertBefore(wdSec, mcElAZ.nextSibling);
+  else { const cv = $AZ("circuitsView"); if (cv) cv.appendChild(wdSec); }
+  wdSec.querySelector("[data-wdlink='timer']").addEventListener("click", () => { if (!clickMenuKeyAZ("interval-timer")) jumpAZ("watchdogCard"); });
+  wdSec.querySelector("[data-wdlink='micro']").addEventListener("click", () => { if (!clickMenuKeyAZ("micro-sap1")) jumpAZ("watchdogCard"); });
+  function wdResetCPU() {
+    wd.st = wdNew(wd.prog, wd.timeout);
+    wd.log = ["CPU reset and loaded. Watchdog armed at " + wd.timeout + " instructions; the first kick is the program's problem."];
+    wdRender();
+  }
+  function wdRender() {
+    const st = wd.st;
+    wdSec.querySelector("#az-wd-blurb").textContent = wd.prog.blurb;
+    wdSec.querySelector("#az-wd-listing").innerHTML = wd.prog.listing.map((line, a) => {
+      const byte = hexAZ(wd.prog.bytes[a], 2);
+      const isKick = wd.prog.bytes[a] === 0x7F;
+      return '<div class="row' + (st.pc === a ? " cur" : "") + '">' + a + "  " + byte + "  " + (isKick ? '<span class="kick">' + line + "</span>" : line) + "</div>";
+    }).join("");
+    const host = wdSec.querySelector("#az-wd-state"); host.innerHTML = "";
+    const cells = [
+      [String(st.pc), "program counter", true],
+      [String(st.a) + " (0x" + hexAZ(st.a, 2) + ")", "accumulator", false],
+      [String(st.wd) + " of " + st.timeout, "instructions left before the watchdog fires", st.wd <= Math.max(2, st.timeout / 4)],
+      [String(st.sinceKick), "instructions since the last kick", false],
+      [String(st.resets), "watchdog resets so far", st.resets > 0],
+      [wd.prog.passPc >= 0 ? String(st.passes) : String(st.outs.length), wd.prog.passPc >= 0 ? "passes completed (OUT reached)" : "values sent to OUT", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    const bar = wdSec.querySelector("#az-wd-bar");
+    bar.style.width = Math.max(0, Math.round(st.wd / st.timeout * 100)) + "%";
+    bar.style.background = st.wd <= Math.max(2, st.timeout / 4) ? "var(--red)" : "var(--green)";
+    wdSec.querySelector("#az-wd-trace").innerHTML = wd.log.slice(-5).join("<br>");
+    wdSec.querySelector("#az-wd-verify").textContent = "Self-test at load: the faithful loop (kick gap " + WD_V.gaps.a + ") runs 600 instructions with no reset at timeout 8 and resets repeatedly at timeout 4; the long loop (kick gap " + WD_V.gaps.b + ") completes no pass in 1000 instructions at timeout 40 (" + WD_V.resets.b40 + " resets) and completes " + WD_V.passes.b200 + " passes with none at timeout 200; the hung program resets on schedule with its RAM marker intact, and STA 14 does not kick (window.__watchdogCheck).";
+  }
+  function wdDoStep() {
+    const st = wd.st;
+    const pcBefore = st.pc, instr = st.ram[st.pc] & 0xFF;
+    const ev = wdStep(st);
+    if (ev === "kick") wd.log.push("Instruction " + st.steps + ": STA 15 at address " + pcBefore + " — KICK. Counter reloaded to " + st.timeout + ".");
+    else if (ev === "reset") wd.log.push("Instruction " + st.steps + ": the counter reached zero — <b>WATCHDOG RESET #" + st.resets + "</b>. PC and A cleared; RAM kept. The program starts again from address 0.");
+    else if ((instr >> 4) === 3) wd.log.push("Instruction " + st.steps + ": OUT — the machine shows " + st.a + (wd.prog.passPc >= 0 && pcBefore === wd.prog.passPc ? " (a pass completed — it got past the loop this time)" : "") + ".");
+    wdRender();
+  }
+  wdSec.querySelector("#az-wd-step").addEventListener("click", wdDoStep);
+  wdSec.querySelector("#az-wd-run").addEventListener("click", () => { for (let i = 0; i < 250; i++) wdDoStep(); });
+  wdSec.querySelector("#az-wd-reset").addEventListener("click", wdResetCPU);
+  wdSec.querySelector("#az-wd-sel").addEventListener("change", e => { wd.prog = WD_PROGS[+e.target.value]; wdResetCPU(); });
+  wdSec.querySelector("#az-wd-timeout").addEventListener("change", e => { wd.timeout = +e.target.value; wdResetCPU(); });
+  (function wdQuestion() {
+    wd.answered = false;
+    ["az-wd-step", "az-wd-run"].forEach(id => { wdSec.querySelector("#" + id).disabled = true; });
+    const correct = "The watchdog resets it part-way through every pass — the pass never completes";
+    const opts = ["It runs more slowly, but every pass completes", correct, "It resets once, learns the longer rhythm, and then finishes", "Nothing at all — the watchdog only fires when a program halts"];
+    wdSec.querySelector("#az-wd-q").textContent = "Predict first: the long-loop program is loaded (it is, below) and the timeout is 40 instructions, but one pass needs 153 instructions between kicks. You run it for 250 instructions. What happens?";
+    optBtnsAZ(wdSec.querySelector("#az-wd-opts"), opts, i => {
+      wd.answered = true;
+      ["az-wd-step", "az-wd-run"].forEach(id => { wdSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetAZ(wdSec.querySelector("#az-wd-fb"), right, right
+        ? "Every pass dies at instruction 40: the counter empties mid-countdown, the CPU restarts, kicks once, and dies at the same place again. The OUT at the end of the pass is never reached — the surest sign the timeout, not the program, is what needs changing. Run it and count the resets; then give it 200 and watch the same code sail through."
+        : "It resets part-way through every pass: 40 instructions is far inside the 153 the pass needs, so the counter empties mid-countdown, forever. Nothing adapts — the watchdog has no memory of mercy. Controls unlocked anyway: run 250 and count the resets, then try timeout 200.");
+      wdRender();
+    });
+  })();
+  wdResetCPU();
+
+  /* ---------------- MENU REGISTRATION + COUNT REBUILD ---------------- */
+  function addMenuItemAZ(groupName, afterKey, spec) {
+    const list = $AZ("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $AZ("menuPanel"); if (p) p.hidden = true; const mb = $AZ("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemAZ("Logic & Circuits", "ripple-sync", {
+    key: "gray-counter", label: "Gray-code counter — one bit at a time",
+    hint: "Count 0 to 15 in Gray code beside the binary count: one bit flips per step instead of up to four, so a sampler in another clock domain can only ever catch the old value or the new one",
+    search: "gray code counter one bit change binary reflected code sampling clock domain crossing asynchronous fifo pointer rotary encoder ruler sequence d flip-flop next state timing simulator lab",
+    level: "beginner", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpAZ("grayCard"); }
+  });
+  addMenuItemAZ("Computer Architecture", "fifo-lab", {
+    key: "four-phase-handshake", label: "Four-phase handshake — a word across with no shared clock",
+    hint: "Move words between two blocks that share no clock: REQ rises, the receiver latches and raises ACK, REQ falls, ACK falls — then let the sender skip the wait and watch every word arrive shifted by one slot",
+    search: "four phase handshake req ack request acknowledge return to zero asynchronous bundled data transfer no shared clock interlock protocol timing diagram uart ps2 clock domain simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpAZ("handshakeCard"); }
+  });
+  addMenuItemAZ("Computer Architecture", "micro-sap1", {
+    key: "watchdog-timer", label: "Watchdog timer — kick it or the CPU resets",
+    hint: "A memory-mapped watchdog on the SAP-1 counts down one per instruction: STA to address 15 kicks it, a long loop that forgets is reset to address zero mid-pass, and a hung program restarts forever with its RAM intact",
+    search: "watchdog timer wdt kick feed the dog reset timeout memory mapped sap-1 reliability hang crash restart embedded supervisor interval timer instruction counting simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpAZ("watchdogCard"); }
+  });
+  (function rebuildCountsAZ() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsAZ = { total, counts };
+  })();
+})();
+</script>
