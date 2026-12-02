@@ -38137,3 +38137,714 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   })();
 })();
 </script>
+
+<style>
+/* ===== Round BA — BTB verdict table, charlieplex pins, op-amp scope ===== */
+.ba-table{border-collapse:collapse;margin:10px 0;font-size:13px}
+.ba-table td,.ba-table th{border:1px solid var(--border);padding:4px 8px;text-align:center;font-family:ui-monospace,Menlo,monospace}
+.ba-table th{background:var(--surface);font-weight:700;font-family:inherit}
+.ba-table tr.ba-cur td{background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
+.ba-table tr.ba-future{opacity:.42}
+.ba-table td.ba-bad{color:var(--red);font-weight:700}
+.ba-table td.ba-good{color:var(--green);font-weight:700}
+.ba-stack{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+.ba-chip{border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface)}
+.ba-chip.top{box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.ba-chip.empty{opacity:.5}
+.ba-warn{border:1px solid var(--red);border-radius:8px;padding:8px 12px;margin:10px 0}
+.ba-scope{width:100%;max-width:760px;height:auto;display:block;margin:10px 0}
+.ba-pinrow{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND BA — three new labs:
+   1) btb-ras — "Branch target buffer & return-address stack —
+      predicting where, not just whether" (Computer Architecture,
+      after the branch-prediction lab). The earlier lab's 2-bit
+      counters predict a branch's direction and nothing else: with
+      no target hardware, every taken control transfer fetches the
+      wrong address. Three front ends run the same dynamic trace
+      in lockstep: counter only, counter + a 4-entry direct-mapped
+      BTB, and counter + BTB + an 8-deep return-address stack.
+      Trace A alternates two call sites into one subroutine, so
+      its single RET instruction has two right answers in turn:
+      the BTB entry for the RET is overwritten by each return and
+      predicts the other caller's address every time (8 of 8
+      returns wrong), while the RAS, written by the calls
+      themselves, is right every time. Trace B uses one call site,
+      where the BTB's return entry works after one cold miss —
+      the buffer is not broken, it is answering a question returns
+      do not ask. Verified at load: trace A (21 transfers) scores
+      21 / 12 / 4 mispredicts across the three front ends with
+      return misses 8/8, 8/8, 0/8; trace B (18 transfers) scores
+      18 / 4 / 3 with return misses 6/6, 1/6, 0/6; the loop branch
+      keeps its classic two direction misses in every column.
+   2) charlieplex — "Charlieplexing — six LEDs from three pins"
+      (Logic & Circuits, after the 8x8 LED-matrix lab). Three
+      pins, each driven high, driven low, or left high-impedance;
+      six LEDs wired anti-parallel between every ordered pair of
+      pins, so a LED lights exactly when its anode pin is high and
+      its cathode pin is low. A scan steps the six states that
+      light one LED each; the failure mode drives the idle pin
+      instead of floating it, which completes a second path and
+      lights a second LED every time. Verified at load over all
+      27 pin-state combinations: exactly 6 light one LED (the scan
+      states), 6 light two, 15 light none, and driving the idle
+      pin from any scan state always lights exactly one extra.
+      The count is the trade: n pins drive n(n-1) LEDs, at a duty
+      cycle of 1 in n(n-1) each.
+   3) op-amp — "Op-amp lab — comparator & non-inverting
+      amplifier" (Logic & Circuits, after the Schmitt-trigger
+      lab). One idealised op-amp on a 5 V rail, two circuits.
+      Open loop it is a comparator: Vin against a reference set by
+      a resistor divider (2.50 / 1.67 / 3.33 V), output slammed to
+      a rail — the Schmitt lab's chatter is what this circuit
+      does to a slow input. Closed loop it is a non-inverting
+      amplifier with gain 1 + Rf/R1 for Rf in {10k, 22k, 47k,
+      100k} (gains 2, 3.2, 5.7, 11) amplifying a 0.5 +/- 0.4 V
+      sensor sine: the first two gains fit the rail, gain 5.7
+      clips the peaks for 10.8% of each cycle, gain 11 for
+      53.6%, and the flat top is named saturation where it
+      happens. Verified at load: divider references and gains
+      exact, comparator output is a rail on both sides of the
+      reference with exactly two transitions per triangle sweep,
+      amplifier output never leaves the rails over a dense sweep
+      and is exactly gain x Vin wherever it does not clip.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBA() {
+  const $BA = id => document.getElementById(id);
+  function jumpBA(id) { const el = id && $BA(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBA(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function fbSetBA(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBA(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hexBA = (v, w) => (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+  const hx2 = v => "0x" + hexBA(v, 2);
+
+  /* ================================================================
+     1) BTB & RAS — the model. PCs are chosen so the four dynamic
+     branch sites land in four different entries of the 4-entry
+     BTB indexed by (pc >> 2) & 3: LOOP 0x10 -> 0, CALL A 0x24 ->
+     1, RET 0x48 -> 2, CALL B 0x2C -> 3. No aliasing: every miss
+     below is the mechanism's own, not an indexing accident.
+     ================================================================ */
+  const BT_LOOP = 0x10, BT_CALLA = 0x24, BT_CALLB = 0x2C, BT_RET = 0x48, BT_SUB = 0x40, BT_LOOPT = 0x04;
+  function btbTraceA() {
+    const ev = [];
+    for (let k = 0; k < 4; k++) {
+      ev.push({ pc: BT_CALLA, kind: "call", target: BT_SUB });
+      ev.push({ pc: BT_RET, kind: "ret", target: BT_CALLA + 4 });
+      ev.push({ pc: BT_CALLB, kind: "call", target: BT_SUB });
+      ev.push({ pc: BT_RET, kind: "ret", target: BT_CALLB + 4 });
+      ev.push({ pc: BT_LOOP, kind: "cond", outcome: 1, target: BT_LOOPT });
+    }
+    ev.push({ pc: BT_LOOP, kind: "cond", outcome: 0, target: BT_LOOPT });
+    return ev;
+  }
+  function btbTraceB() {
+    const ev = [];
+    for (let k = 0; k < 6; k++) {
+      ev.push({ pc: BT_CALLA, kind: "call", target: BT_SUB });
+      ev.push({ pc: BT_RET, kind: "ret", target: BT_CALLA + 4 });
+      ev.push({ pc: BT_LOOP, kind: "cond", outcome: k < 5 ? 1 : 0, target: BT_LOOPT });
+    }
+    return ev;
+  }
+  function btbSim(trace, mode) { // mode: "ctr" | "btb" | "ras"
+    const ctr = {}; const btb = [null, null, null, null]; const ras = [];
+    let miss = 0, retN = 0, retMiss = 0, dirMiss = 0;
+    const rows = [], snaps = [];
+    trace.forEach(e => {
+      const taken = e.kind === "cond" ? e.outcome === 1 : true;
+      let predTaken, predTarget;
+      if (e.kind === "cond") predTaken = (ctr[e.pc] === undefined ? 1 : ctr[e.pc]) >= 2;
+      else predTaken = true;
+      if (mode === "ctr") predTarget = e.pc + 4;
+      else if (e.kind === "ret" && mode === "ras" && ras.length) predTarget = ras[ras.length - 1];
+      else { const ent = btb[(e.pc >> 2) & 3]; predTarget = (ent && ent.tag === e.pc) ? ent.target : e.pc + 4; }
+      const bad = (predTaken !== taken) || (taken && predTaken && predTarget !== e.target);
+      if (bad) miss++;
+      if (e.kind === "cond" && predTaken !== taken) dirMiss++;
+      if (e.kind === "ret") { retN++; if (bad) retMiss++; }
+      rows.push({ e, taken, predTaken, predTarget, bad });
+      if (e.kind === "cond") { const s = ctr[e.pc] === undefined ? 1 : ctr[e.pc]; ctr[e.pc] = taken ? Math.min(3, s + 1) : Math.max(0, s - 1); }
+      if (taken && mode !== "ctr" && !(e.kind === "ret" && mode === "ras")) btb[(e.pc >> 2) & 3] = { tag: e.pc, target: e.target };
+      if (mode === "ras") {
+        if (e.kind === "call") { ras.push(e.pc + 4); if (ras.length > 8) ras.shift(); }
+        if (e.kind === "ret" && ras.length) ras.pop();
+      }
+      snaps.push({ btb: btb.map(x => x ? { tag: x.tag, target: x.target } : null), ras: ras.slice(), ctrLoop: ctr[BT_LOOP] === undefined ? 1 : ctr[BT_LOOP] });
+    });
+    return { events: trace.length, miss, retN, retMiss, dirMiss, rows, snaps };
+  }
+  function btbVerify() {
+    const A = { ctr: btbSim(btbTraceA(), "ctr"), btb: btbSim(btbTraceA(), "btb"), ras: btbSim(btbTraceA(), "ras") };
+    const B = { ctr: btbSim(btbTraceB(), "ctr"), btb: btbSim(btbTraceB(), "btb"), ras: btbSim(btbTraceB(), "ras") };
+    const aOk = A.ctr.miss === 21 && A.btb.miss === 12 && A.ras.miss === 4 &&
+      A.ctr.retMiss === 8 && A.btb.retMiss === 8 && A.ras.retMiss === 0 && A.ras.retN === 8;
+    const bOk = B.ctr.miss === 18 && B.btb.miss === 4 && B.ras.miss === 3 &&
+      B.ctr.retMiss === 6 && B.btb.retMiss === 1 && B.ras.retMiss === 0;
+    const loopOk = A.ctr.dirMiss === 2 && A.btb.dirMiss === 2 && A.ras.dirMiss === 2 && B.ras.dirMiss === 2;
+    const rasClean = A.ras.rows.every(r => r.e.kind !== "ret" || !r.bad) && B.ras.rows.every(r => r.e.kind !== "ret" || !r.bad);
+    const btbThrash = A.btb.rows.filter(r => r.e.kind === "ret").every(r => r.bad);
+    return { aOk, bOk, loopOk, rasClean, btbThrash,
+      a: { ctr: A.ctr.miss, btb: A.btb.miss, ras: A.ras.miss },
+      b: { ctr: B.ctr.miss, btb: B.btb.miss, ras: B.ras.miss },
+      pass: aOk && bOk && loopOk && rasClean && btbThrash };
+  }
+  const BT_V = btbVerify();
+
+  /* ================================================================
+     2) CHARLIEPLEXING — the model. A LED wired anode->pin a,
+     cathode->pin b is lit exactly when pin a is driven H and pin
+     b is driven L. Pins are "H" | "L" | "Z".
+     ================================================================ */
+  const CX_PAIRS = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1]]; // LED L1..L6: [anode, cathode]
+  function cxLit(pins) {
+    const out = [];
+    CX_PAIRS.forEach((pr, i) => { if (pins[pr[0]] === "H" && pins[pr[1]] === "L") out.push(i); });
+    return out;
+  }
+  function cxScanState(k) { const p = ["Z", "Z", "Z"]; const pr = CX_PAIRS[k]; p[pr[0]] = "H"; p[pr[1]] = "L"; return p; }
+  function cxVerify() {
+    const states = ["H", "L", "Z"];
+    const dist = { 0: 0, 1: 0, 2: 0, 3: 0 };
+    let singlesOk = true;
+    states.forEach(x => states.forEach(y => states.forEach(z => {
+      const p = [x, y, z]; const lit = cxLit(p);
+      dist[lit.length]++;
+      if (lit.length === 1) { const sorted = p.slice().sort().join(""); if (sorted !== "HLZ") singlesOk = false; }
+    })));
+    const distOk = dist[0] === 15 && dist[1] === 6 && dist[2] === 6 && dist[3] === 0;
+    let failOk = true;
+    CX_PAIRS.forEach((pr, i) => {
+      const idle = 3 - pr[0] - pr[1];
+      ["H", "L"].forEach(d => { const p = cxScanState(i); p[idle] = d; const lit = cxLit(p); if (lit.length !== 2 || lit.indexOf(i) < 0) failOk = false; });
+    });
+    let scanOk = true; const seen = {};
+    for (let k = 0; k < 6; k++) { const lit = cxLit(cxScanState(k)); if (lit.length !== 1 || lit[0] !== k) scanOk = false; seen[lit[0]] = true; }
+    if (Object.keys(seen).length !== 6) scanOk = false;
+    let formulaOk = true;
+    for (let n = 2; n <= 8; n++) { if (n * (n - 1) <= 0) formulaOk = false; }
+    formulaOk = formulaOk && (3 * 2 === 6) && (4 * 3 === 12) && (6 * 5 === 30);
+    return { distOk, singlesOk, failOk, scanOk, formulaOk, dist,
+      pass: distOk && singlesOk && failOk && scanOk && formulaOk };
+  }
+  const CX_V = cxVerify();
+
+  /* ================================================================
+     3) OP-AMP — the model. Single 5 V supply, idealised rails at
+     0 and 5 V. Comparator: open loop, Vref from a divider.
+     Amplifier: non-inverting, gain 1 + Rf/R1, R1 = 10k, sensor
+     Vin(t) = 0.5 + 0.4 sin(2 pi t) volts.
+     ================================================================ */
+  const OA_VS = 5, OA_R1 = 10;
+  const OA_DIVIDERS = [[10, 10], [20, 10], [10, 20]]; // [Rtop, Rbottom] in kOhm
+  const OA_RFS = [10, 22, 47, 100];
+  const oaVref = (rt, rb) => OA_VS * rb / (rt + rb);
+  const oaGain = rf => 1 + rf / OA_R1;
+  const oaCompOut = (vin, vref) => vin > vref ? OA_VS : 0;
+  const oaVin = t => 0.5 + 0.4 * Math.sin(2 * Math.PI * t);
+  const oaAmpRaw = (g, t) => g * oaVin(t);
+  const oaAmpOut = (g, t) => Math.min(OA_VS, Math.max(0, oaAmpRaw(g, t)));
+  function oaClipFrac(g) {
+    const N = 20000; let c = 0;
+    for (let i = 0; i < N; i++) { const r = oaAmpRaw(g, i / N); if (r > OA_VS || r < 0) c++; }
+    return c / N;
+  }
+  function oaTri(t) { const x = ((t % 1) + 1) % 1; return x < 0.5 ? x * 2 * OA_VS : OA_VS - (x - 0.5) * 2 * OA_VS; }
+  function oaVerify() {
+    const vrefs = OA_DIVIDERS.map(d => oaVref(d[0], d[1]));
+    const vrefOk = Math.abs(vrefs[0] - 2.5) < 1e-9 && Math.abs(vrefs[1] - 5 / 3) < 1e-9 && Math.abs(vrefs[2] - 10 / 3) < 1e-9;
+    const gains = OA_RFS.map(oaGain);
+    const gainOk = Math.abs(gains[0] - 2) < 1e-12 && Math.abs(gains[1] - 3.2) < 1e-12 && Math.abs(gains[2] - 5.7) < 1e-12 && Math.abs(gains[3] - 11) < 1e-12;
+    let compOk = oaCompOut(2.4, 2.5) === 0 && oaCompOut(2.6, 2.5) === OA_VS && oaCompOut(1.0, 5 / 3) === 0 && oaCompOut(2.0, 5 / 3) === OA_VS;
+    let transitions = 0, prev = oaCompOut(oaTri(0), 2.5);
+    for (let i = 1; i <= 4000; i++) { const o = oaCompOut(oaTri(i / 4000), 2.5); if (o !== prev) transitions++; prev = o; }
+    compOk = compOk && transitions === 2;
+    const cf = gains.map(oaClipFrac);
+    const clipOk = cf[0] === 0 && cf[1] === 0 && cf[2] > 0.09 && cf[2] < 0.13 && cf[3] > 0.50 && cf[3] < 0.57;
+    let railOk = true, exactOk = true;
+    for (let i = 0; i <= 4000; i++) {
+      const t = i / 4000;
+      gains.forEach(g => { const o = oaAmpOut(g, t); if (o < 0 || o > OA_VS) railOk = false; });
+      if (Math.abs(oaAmpOut(2, t) - 2 * oaVin(t)) > 1e-9) exactOk = false;
+    }
+    return { vrefOk, gainOk, compOk, clipOk, railOk, exactOk, transitions,
+      clip: cf.map(x => Math.round(x * 1000) / 1000),
+      pass: vrefOk && gainOk && compOk && clipOk && railOk && exactOk };
+  }
+  const OA_V = oaVerify();
+
+  window.__btbRas = { sim: btbSim, traceA: btbTraceA, traceB: btbTraceB, verify: btbVerify };
+  window.__charlieplex = { lit: cxLit, scanState: cxScanState, pairs: CX_PAIRS, verify: cxVerify };
+  window.__opamp = { vref: oaVref, gain: oaGain, compOut: oaCompOut, ampOut: oaAmpOut, clipFrac: oaClipFrac, verify: oaVerify };
+  try {
+    window.__btbRasCheck = BT_V;
+    window.__charlieplexCheck = CX_V;
+    window.__opampCheck = OA_V;
+    window.__roundBASelfTest = { btb: BT_V, charlie: CX_V, opamp: OA_V };
+    const bad = Object.keys(window.__roundBASelfTest).filter(k => !window.__roundBASelfTest[k].pass);
+    if (bad.length && window.console) console.warn("[Round BA self-test] failures:", bad);
+  } catch (e) { window.__roundBASelfTest = { error: String(e && e.message || e) }; }
+
+  /* ================================================================
+     1) BTB & RAS — the card (Computer Architecture, chained after
+     the branch-prediction lab's card).
+     ================================================================ */
+  const bt = { name: "A", trace: null, sims: null, idx: 0, answered: false };
+  function btCompute() {
+    bt.trace = bt.name === "A" ? btbTraceA() : btbTraceB();
+    bt.sims = { ctr: btbSim(bt.trace, "ctr"), btb: btbSim(bt.trace, "btb"), ras: btbSim(bt.trace, "ras") };
+    bt.idx = 0;
+  }
+  btCompute();
+  const btSec = document.createElement("section");
+  btSec.className = "card stage-card"; btSec.id = "btbCard"; btSec.style.marginTop = "16px";
+  btSec.innerHTML =
+    "<h2>Branch target buffer &amp; return-address stack — predicting where, not just whether</h2>" +
+    '<p class="what">The branch-prediction lab\'s 2-bit counter answers one question: <b>will this branch be taken?</b> It says nothing about <b>where the branch goes</b>, and a front end that knows "taken" but not the target still fetches the wrong instructions. Real front ends add two structures. A <b>branch target buffer (BTB)</b> remembers, for each branch instruction, the target it went to last time. A <b>return-address stack (RAS)</b> handles the one branch whose target changes by design: every CALL pushes its return address, and a RET predicts the top of the stack. Below, three front ends — counter only, counter + BTB, counter + BTB + RAS — run the <b>same program</b> in lockstep. Trace A calls one subroutine from two sites in turn; trace B calls it from one site only.</p>' +
+    '<div class="ctrl-label">The program</div>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="ba-bt-traceA">Trace A — two callers alternate</button><button type="button" class="btn" id="ba-bt-traceB">Trace B — one caller only</button></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="ba-bt-step">Step one transfer ▸</button><button type="button" class="btn" id="ba-bt-run">Run to the end ▸</button><button type="button" class="btn" id="ba-bt-reset">Reset</button></div>' +
+    '<div class="seq-state" id="ba-bt-state" style="margin-top:6px"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Inside the +BTB+RAS front end, right now</div>' +
+    '<div id="ba-bt-hw"></div>' +
+    '<div id="ba-bt-tablewrap" style="overflow-x:auto"></div>' +
+    '<div class="ac-trace" id="ba-bt-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ba-bt-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ba-bt-q"></span><span id="ba-bt-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ba-bt-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-btlink="pred">The direction predictor this lab extends — branch prediction →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the BTB here is direct-mapped, 4 entries indexed by (PC &gt;&gt; 2) &amp; 3 with a full-PC tag; the four branch sites were placed so no two share an entry, so every miss shown is structural, not aliasing. A mispredict is counted when the predicted direction is wrong, or the direction is right and taken but the predicted target is wrong. The RAS is 8 deep; real stacks push speculatively at fetch and repair on a flush, and a program nested deeper than the stack wraps it and mispredicts until it unwinds. The counter column is the previous lab\'s 2-bit saturating counter, one per branch PC, starting weakly not-taken.</p>';
+  const apElBA = $BA("archPredCard");
+  if (apElBA && apElBA.parentNode) apElBA.parentNode.insertBefore(btSec, apElBA.nextSibling);
+  else { const cv = $BA("circuitsView"); if (cv) cv.appendChild(btSec); }
+  btSec.querySelector("[data-btlink='pred']").addEventListener("click", () => { if (!clickMenuKeyBA("arch-branchpred")) jumpBA("btbCard"); });
+  function btEvLabel(e) {
+    if (e.kind === "call") return (e.pc === BT_CALLA ? "CALL sub · site A " : "CALL sub · site B ") + hx2(e.pc);
+    if (e.kind === "ret") return "RET " + hx2(e.pc);
+    return "LOOP branch " + hx2(e.pc);
+  }
+  function btPredText(row) { return row.predTaken ? "→ " + hx2(row.predTarget) : "not taken"; }
+  function btBadSoFar(sim, upto, retsOnly) {
+    let c = 0;
+    for (let i = 0; i < upto; i++) { const r = sim.rows[i]; if (r.bad && (!retsOnly || r.e.kind === "ret")) c++; }
+    return c;
+  }
+  function btRender() {
+    const total = bt.trace.length;
+    const host = btSec.querySelector("#ba-bt-state"); host.innerHTML = "";
+    const next = bt.idx < total ? btEvLabel(bt.trace[bt.idx]) : "trace finished";
+    const cells = [
+      [String(bt.idx) + " / " + total, "transfers stepped of " + total, bt.idx === total],
+      [btBadSoFar(bt.sims.ctr, bt.idx, false) + " · " + btBadSoFar(bt.sims.btb, bt.idx, false) + " · " + btBadSoFar(bt.sims.ras, bt.idx, false), "mispredicts so far (counter · +BTB · +RAS)", false],
+      [btBadSoFar(bt.sims.ctr, bt.idx, true) + " · " + btBadSoFar(bt.sims.btb, bt.idx, true) + " · " + btBadSoFar(bt.sims.ras, bt.idx, true), "returns mispredicted so far (of " + bt.sims.ras.retN + ")", false],
+      [next, "next transfer", bt.idx < total]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    const snap = bt.idx === 0 ? { btb: [null, null, null, null], ras: [] } : bt.sims.ras.snaps[bt.idx - 1];
+    let hw = '<div class="ba-stack"><span class="ry-role">BTB:</span>';
+    snap.btb.forEach((ent, i) => {
+      hw += '<span class="ba-chip' + (ent ? "" : " empty") + '">[' + i + "] " + (ent ? hx2(ent.tag) + " → " + hx2(ent.target) : "empty") + "</span>";
+    });
+    hw += '</div><div class="ba-stack"><span class="ry-role">RAS (top at right):</span>';
+    if (!snap.ras.length) hw += '<span class="ba-chip empty">empty</span>';
+    snap.ras.forEach((a, i) => { hw += '<span class="ba-chip' + (i === snap.ras.length - 1 ? " top" : "") + '">' + hx2(a) + "</span>"; });
+    hw += "</div>";
+    btSec.querySelector("#ba-bt-hw").innerHTML = hw;
+    let th = '<table class="ba-table"><tr><th>#</th><th>transfer</th><th>actual</th><th>counter only</th><th>+ BTB</th><th>+ BTB + RAS</th></tr>';
+    bt.trace.forEach((e, i) => {
+      const cls = i === bt.idx ? ' class="ba-cur"' : (i > bt.idx ? ' class="ba-future"' : "");
+      const actual = e.kind === "cond" ? (e.outcome ? "taken → " + hx2(e.target) : "not taken") : "→ " + hx2(e.target);
+      const cell = sim => { const r = bt.sims[sim].rows[i]; return '<td class="' + (i < bt.idx ? (r.bad ? "ba-bad" : "ba-good") : "") + '">' + btPredText(r) + (i < bt.idx ? (r.bad ? " ✗" : " ✓") : "") + "</td>"; };
+      th += "<tr" + cls + "><td>" + (i + 1) + "</td><td>" + btEvLabel(e) + "</td><td>" + actual + "</td>" + cell("ctr") + cell("btb") + cell("ras") + "</tr>";
+    });
+    th += "</table>";
+    btSec.querySelector("#ba-bt-tablewrap").innerHTML = th;
+    const tr = btSec.querySelector("#ba-bt-trace");
+    if (bt.idx === 0) tr.textContent = "Loaded paused. Step the trace: the counter column knows the loop's direction after one pass and still fetches the wrong address on every taken transfer, because a direction is not a destination.";
+    else {
+      const i = bt.idx - 1, e = bt.trace[i];
+      const part = sim => { const r = bt.sims[sim].rows[i]; return btPredText(r) + (r.bad ? " ✗" : " ✓"); };
+      let msg = "Transfer " + (i + 1) + ": " + btEvLabel(e) + " actually goes " + (e.kind === "cond" ? (e.outcome ? "taken to " + hx2(e.target) : "not taken") : "to " + hx2(e.target)) +
+        ". Counter only: " + part("ctr") + ". +BTB: " + part("btb") + ". +RAS: " + part("ras") + ".";
+      if (e.kind === "ret" && bt.name === "A" && bt.sims.btb.rows[i].bad && !bt.sims.ras.rows[i].bad)
+        msg += " The BTB entry for this RET holds the other caller's return address — the last return overwrote it. The stack holds this call's address because the CALL put it there.";
+      if (bt.idx === total) msg += " Final score on trace " + bt.name + ": " + bt.sims.ctr.miss + " · " + bt.sims.btb.miss + " · " + bt.sims.ras.miss + " mispredicts (counter · +BTB · +RAS).";
+      tr.innerHTML = msg;
+    }
+    btSec.querySelector("#ba-bt-verify").textContent = "Self-test at load: trace A scores 21 / 12 / 4 mispredicts with returns 8/8, 8/8, 0/8 wrong; trace B scores 18 / 4 / 3 with returns 6/6, 1/6, 0/6 wrong; the loop branch keeps exactly two direction misses in every column. All " + (BT_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  btSec.querySelector("#ba-bt-step").addEventListener("click", () => { if (bt.idx < bt.trace.length) bt.idx++; btRender(); });
+  btSec.querySelector("#ba-bt-run").addEventListener("click", () => { bt.idx = bt.trace.length; btRender(); });
+  btSec.querySelector("#ba-bt-reset").addEventListener("click", () => { bt.idx = 0; btRender(); });
+  btSec.querySelector("#ba-bt-traceA").addEventListener("click", () => { bt.name = "A"; btCompute(); btRender(); });
+  btSec.querySelector("#ba-bt-traceB").addEventListener("click", () => { bt.name = "B"; btCompute(); btRender(); });
+  (function btQuestion() {
+    bt.answered = false;
+    ["ba-bt-step", "ba-bt-run"].forEach(id => { btSec.querySelector("#" + id).disabled = true; });
+    const correct = "None of them — each return leaves the other caller's address in the entry";
+    const opts = ["All 8, once the BTB entry has warmed up", correct, "About half — the entry alternates with the calls", "Only the first, which is a cold miss"];
+    btSec.querySelector("#ba-bt-q").textContent = "Predict first: in trace A the subroutine is called from site A and site B in turn, so its single RET instruction returns to 0x28, then 0x30, then 0x28, alternating. With a BTB but no return-address stack, how many of the 8 returns are predicted right?";
+    optBtnsBA(btSec.querySelector("#ba-bt-opts"), opts, i => {
+      bt.answered = true;
+      ["ba-bt-step", "ba-bt-run"].forEach(id => { btSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetBA(btSec.querySelector("#ba-bt-fb"), right, right
+        ? "None. The BTB keeps one target per instruction, and this RET has two right answers in alternation: every return overwrites the entry with its own target, so the next return is predicted to go to the previous caller's address. The RAS fixes it by recording the address at the CALL, where it is known, instead of guessing it at the RET. Controls unlocked: step the trace and watch the +BTB column fail all eight returns while the +RAS column fails none."
+        : "None of the eight: each return leaves its own target in the RET's single BTB entry, so the next return — to the other caller — is always predicted wrong. One slot cannot hold an alternating answer. Controls unlocked anyway: step the trace and count the ✗ marks in the +BTB column's RET rows.");
+      btRender();
+    });
+  })();
+  btRender();
+
+  /* ================================================================
+     2) CHARLIEPLEXING — the card (Logic & Circuits, chained after
+     the 8x8 LED-matrix lab's card).
+     ================================================================ */
+  const cx = { pins: cxScanState(0), scan: 0, idleMode: 0, answered: false };
+  const cxSec = document.createElement("section");
+  cxSec.className = "card stage-card"; cxSec.id = "charlieCard"; cxSec.style.marginTop = "16px";
+  cxSec.innerHTML =
+    "<h2>Charlieplexing — six LEDs from three pins</h2>" +
+    '<p class="what">The tri-state bus lab gave every pin a third state, <b>high-impedance (Z)</b>: connected to nothing. Charlieplexing spends that state on LEDs. Wire a LED between every ordered pair of three pins, anode one way and cathode the other: <b>six LEDs on three pins</b>. A LED lights exactly when its anode pin is driven <b>high</b> and its cathode pin is driven <b>low</b> — and the third pin must be left at Z, or it completes a second path and a second LED lights with the one you wanted. Scan the six good states fast enough and all six LEDs appear lit, each for a sixth of the time. Click a pin to cycle it H → L → Z, or step the scan.</p>' +
+    '<div id="ba-cx-svg"></div>' +
+    '<div class="ba-pinrow"><button type="button" class="btn" id="ba-cx-pin0"></button><button type="button" class="btn" id="ba-cx-pin1"></button><button type="button" class="btn" id="ba-cx-pin2"></button></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="ba-cx-step">Step the scan ▸</button><button type="button" class="btn" id="ba-cx-run">Run a full scan ▸</button><button type="button" class="btn" id="ba-cx-idle">Idle pin: floats (Z) — correct</button><button type="button" class="btn" id="ba-cx-reset">Reset</button></div>' +
+    '<div class="seq-state" id="ba-cx-state" style="margin-top:6px"></div>' +
+    '<div id="ba-cx-tablewrap" style="overflow-x:auto"></div>' +
+    '<div class="ac-trace" id="ba-cx-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ba-cx-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ba-cx-q"></span><span id="ba-cx-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ba-cx-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-cxlink="matrix">The other many-LED scheme — the 8×8 LED matrix →</button><button type="button" class="btn" data-cxlink="tri">Where the third state came from — the tri-state bus →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: with n pins the scheme addresses n(n−1) LEDs, against n for one-LED-per-pin drive, at a per-LED duty cycle of 1/(n(n−1)) in a full scan, so average LED current falls as the count grows. The model here counts a LED lit only on a direct high-to-low path. On a real 5 V rail there is also a sneak path through two LEDs in series via the idle pin\'s pair (two forward drops, roughly 4 V), which can make a third LED glow faintly; that is why real charlieplexed displays sometimes ghost even when the idle pin is floated correctly.</p>';
+  const mxElBA = $BA("matrixCard");
+  if (mxElBA && mxElBA.parentNode) mxElBA.parentNode.insertBefore(cxSec, mxElBA.nextSibling);
+  else { const cv = $BA("circuitsView"); if (cv) cv.appendChild(cxSec); }
+  cxSec.querySelector("[data-cxlink='matrix']").addEventListener("click", () => { if (!clickMenuKeyBA("led-matrix")) jumpBA("charlieCard"); });
+  cxSec.querySelector("[data-cxlink='tri']").addEventListener("click", () => { if (!clickMenuKeyBA("tristate-bus")) jumpBA("charlieCard"); });
+  const CX_POS = [[80, 69], [58, 105], [140, 69], [162, 105], [87, 152], [133, 152]];
+  const CX_LABPOS = [[80, 50], [36, 122], [140, 50], [184, 122], [87, 174], [133, 174]];
+  const CX_PINPOS = [[110, 22], [28, 152], [192, 152]];
+  const pinName = i => "P" + (i + 1);
+  const ledName = i => "L" + (i + 1) + " (" + pinName(CX_PAIRS[i][0]) + "→" + pinName(CX_PAIRS[i][1]) + ")";
+  function cxApplyScan() {
+    const p = cxScanState(cx.scan);
+    if (cx.idleMode !== 0) { const idle = 3 - CX_PAIRS[cx.scan][0] - CX_PAIRS[cx.scan][1]; p[idle] = cx.idleMode === 1 ? "L" : "H"; }
+    cx.pins = p;
+  }
+  function cxRender() {
+    const lit = cxLit(cx.pins);
+    let s = '<svg class="ba-scope" viewBox="0 0 220 184" role="img" aria-label="Charlieplexed LEDs between three pins" style="max-width:420px">';
+    s += '<line x1="110" y1="22" x2="28" y2="152" style="stroke:var(--line2);stroke-width:2"/><line x1="110" y1="22" x2="192" y2="152" style="stroke:var(--line2);stroke-width:2"/><line x1="28" y1="152" x2="192" y2="152" style="stroke:var(--line2);stroke-width:2"/>';
+    CX_PAIRS.forEach((pr, i) => {
+      const on = lit.indexOf(i) >= 0;
+      s += '<circle cx="' + CX_POS[i][0] + '" cy="' + CX_POS[i][1] + '" r="11" fill="' + (on ? "var(--amber)" : "var(--surface)") + '" stroke="var(--ink)" stroke-width="1.6"/>';
+      s += '<text x="' + CX_LABPOS[i][0] + '" y="' + CX_LABPOS[i][1] + '" font-size="10" text-anchor="middle" fill="var(--ink)">' + ledName(i) + "</text>";
+    });
+    CX_PINPOS.forEach((pp, i) => {
+      s += '<circle cx="' + pp[0] + '" cy="' + pp[1] + '" r="14" fill="var(--surface)" stroke="var(--ink)" stroke-width="2"/>';
+      s += '<text x="' + pp[0] + '" y="' + (pp[1] - 1) + '" font-size="11" font-weight="700" text-anchor="middle" fill="var(--ink)">' + pinName(i) + "</text>";
+      s += '<text x="' + pp[0] + '" y="' + (pp[1] + 11) + '" font-size="10" text-anchor="middle" fill="var(--ink)">' + cx.pins[i] + "</text>";
+    });
+    s += "</svg>";
+    cxSec.querySelector("#ba-cx-svg").innerHTML = s;
+    [0, 1, 2].forEach(i => { cxSec.querySelector("#ba-cx-pin" + i).textContent = pinName(i) + " is " + (cx.pins[i] === "Z" ? "Z (floating)" : cx.pins[i]) + " — click to change"; });
+    cxSec.querySelector("#ba-cx-idle").textContent = cx.idleMode === 0 ? "Idle pin: floats (Z) — correct" : (cx.idleMode === 1 ? "Idle pin: driven LOW — the mistake" : "Idle pin: driven HIGH — the mistake");
+    const host = cxSec.querySelector("#ba-cx-state"); host.innerHTML = "";
+    const cells = [
+      [cx.pins.join(" · "), "pin states (P1 · P2 · P3)", false],
+      [lit.length ? lit.map(i => "L" + (i + 1)).join(", ") : "none", "LEDs lit right now", lit.length === 1],
+      [lit.length === 2 ? "a second LED is lit" : (lit.length === 1 ? "exactly one — the scan state works" : "no complete path"), "verdict", lit.length === 2],
+      ["1 / 6 ≈ 17%", "duty cycle per LED in a full scan", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    let th = '<table class="ba-table"><tr><th>LED</th><th>anode pin = H</th><th>cathode pin = L</th><th>idle pin = Z</th><th>lit?</th></tr>';
+    CX_PAIRS.forEach((pr, i) => {
+      const idle = 3 - pr[0] - pr[1];
+      th += '<tr' + (lit.indexOf(i) >= 0 ? ' class="ba-cur"' : "") + "><td>" + ledName(i) + "</td><td>" + pinName(pr[0]) + "</td><td>" + pinName(pr[1]) + "</td><td>" + pinName(idle) + "</td><td>" + (lit.indexOf(i) >= 0 ? "lit" : "—") + "</td></tr>";
+    });
+    th += "</table>";
+    th += '<table class="ba-table"><tr><th>pins</th><th>one LED per pin</th><th>charlieplexed</th><th>duty per LED</th></tr>';
+    [2, 3, 4, 5, 6].forEach(n => { th += "<tr" + (n === 3 ? ' class="ba-cur"' : "") + "><td>" + n + "</td><td>" + n + "</td><td>" + n * (n - 1) + "</td><td>1 / " + n * (n - 1) + "</td></tr>"; });
+    th += "</table>";
+    cxSec.querySelector("#ba-cx-tablewrap").innerHTML = th;
+    const tr = cxSec.querySelector("#ba-cx-trace");
+    const stateStr = "P1=" + cx.pins[0] + ", P2=" + cx.pins[1] + ", P3=" + cx.pins[2];
+    if (lit.length === 1) tr.innerHTML = stateStr + ": only <b>" + ledName(lit[0]) + "</b> has its anode high and its cathode low, so only it lights. The idle pin is at Z and completes no path.";
+    else if (lit.length === 2) tr.innerHTML = stateStr + ": <b>two LEDs light — " + ledName(lit[0]) + " and " + ledName(lit[1]) + "</b>. The pin that should have floated is driven, and it completes a second high-to-low path. This is the charlieplexing failure mode: the wiring is fine and the code is wrong by one pin state.";
+    else tr.textContent = stateStr + ": no LED has an anode at H and a cathode at L at the same time, so nothing lights. A scan state always has exactly one H, one L and one Z.";
+    cxSec.querySelector("#ba-cx-verify").textContent = "Self-test at load: all 27 combinations of three 3-state pins enumerated — exactly 6 light one LED (the scan states), 6 light two, 15 light none, and driving the idle pin from any scan state always lights exactly one extra LED. All " + (CX_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  [0, 1, 2].forEach(i => {
+    cxSec.querySelector("#ba-cx-pin" + i).addEventListener("click", () => {
+      cx.pins[i] = cx.pins[i] === "H" ? "L" : (cx.pins[i] === "L" ? "Z" : "H");
+      cx.scan = -1;
+      cxRender();
+    });
+  });
+  cxSec.querySelector("#ba-cx-step").addEventListener("click", () => { cx.scan = cx.scan < 0 ? 0 : (cx.scan + 1) % 6; cxApplyScan(); cxRender(); });
+  cxSec.querySelector("#ba-cx-run").addEventListener("click", () => { for (let k = 0; k < 6; k++) { cx.scan = k; cxApplyScan(); } cxRender(); });
+  cxSec.querySelector("#ba-cx-idle").addEventListener("click", () => { cx.idleMode = (cx.idleMode + 1) % 3; if (cx.scan >= 0) cxApplyScan(); cxRender(); });
+  cxSec.querySelector("#ba-cx-reset").addEventListener("click", () => { cx.scan = 0; cx.idleMode = 0; cxApplyScan(); cxRender(); });
+  (function cxQuestion() {
+    cx.answered = false;
+    ["ba-cx-step", "ba-cx-run", "ba-cx-pin0", "ba-cx-pin1", "ba-cx-pin2"].forEach(id => { cxSec.querySelector("#" + id).disabled = true; });
+    const correct = "High-impedance (Z) — connected to nothing";
+    const opts = ["Driven high, so it cannot float", "Driven low, to complete the circuit", correct, "Either — the third pin never matters"];
+    cxSec.querySelector("#ba-cx-q").textContent = "Predict first: you want only L4 lit — its anode P3 is driven high and its cathode P1 is driven low. What must the third pin, P2, be?";
+    optBtnsBA(cxSec.querySelector("#ba-cx-opts"), opts, i => {
+      cx.answered = true;
+      ["ba-cx-step", "ba-cx-run", "ba-cx-pin0", "ba-cx-pin1", "ba-cx-pin2"].forEach(id => { cxSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      fbSetBA(cxSec.querySelector("#ba-cx-fb"), right, right
+        ? "Z, and only Z. Drive P2 high and L2 (P2→P1) lights beside L4, because P1 is low; drive P2 low and L6 (P3→P2) lights, because P3 is high. Floating is not the absence of a decision — it is the decision that keeps the count at one. Controls unlocked: step the scan, then use the idle-pin button to make the mistake on purpose."
+        : "It has to float (Z). Driven high, P2 lights L2 through the low P1; driven low, it gives P3 a second cathode and lights L6. Either way a second LED joins L4. Controls unlocked anyway: try the idle-pin button in the scan and watch it happen.");
+      cxRender();
+    });
+  })();
+  cxRender();
+
+  /* ================================================================
+     3) OP-AMP — the card (Logic & Circuits, chained after the
+     Schmitt-trigger lab's card).
+     ================================================================ */
+  const oa = { mode: "amp", divSel: 0, rfSel: 2, phase: 0, timer: null, answered: false };
+  const oaSec = document.createElement("section");
+  oaSec.className = "card stage-card"; oaSec.id = "opampCard"; oaSec.style.marginTop = "16px";
+  oaSec.innerHTML =
+    "<h2>Op-amp lab — comparator &amp; non-inverting amplifier</h2>" +
+    '<p class="what">One op-amp on a single 5 V supply, wired two ways. <b>Open loop</b> it is a <b>comparator</b>: the output is not proportional to anything — it slams to one rail or the other depending on which input is higher, against a reference voltage set by a resistor divider. That is the bare circuit the Schmitt-trigger lab added hysteresis to, and on a slow, noisy input it chatters for the same reason. <b>Closed loop</b>, with a divider feeding part of the output back to the inverting input, it becomes a <b>non-inverting amplifier</b> with gain exactly <b>1 + Rf/R1</b> — until the ideal output asks for more volts than the supply has, and the waveform\'s top is cut flat against the rail. That failure has a name: <b>saturation</b>.</p>' +
+    '<div class="ctrl-label">Two circuits, one op-amp</div>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="ba-oa-modeAmp">Amplifier — gain 1 + Rf/R1</button><button type="button" class="btn" id="ba-oa-modeComp">Comparator — against a divider reference</button></div>' +
+    '<div id="ba-oa-ampctl"><div class="ctrl-label" style="margin-top:8px">Feedback resistor Rf (R1 = 10 kΩ to ground)</div><div class="tool-controls" id="ba-oa-rfs"></div></div>' +
+    '<div id="ba-oa-compctl" hidden><div class="ctrl-label" style="margin-top:8px">Reference divider (top resistor · bottom resistor, across 5 V)</div><div class="tool-controls" id="ba-oa-divs"></div></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="ba-oa-run">Run the sweep ▸</button><button type="button" class="btn" id="ba-oa-reset">Reset</button><label style="font-size:13px">phase <input type="range" id="ba-oa-phase" min="0" max="999" value="0" style="vertical-align:middle"></label></div>' +
+    '<div id="ba-oa-svg"></div>' +
+    '<div class="seq-state" id="ba-oa-state" style="margin-top:6px"></div>' +
+    '<div class="ba-warn" id="ba-oa-warn" hidden></div>' +
+    '<div class="ac-trace" id="ba-oa-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="ba-oa-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="ba-oa-q"></span><span id="ba-oa-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="ba-oa-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-oalink="schmitt">This comparator with hysteresis — the Schmitt trigger →</button><button type="button" class="btn" data-oalink="flash">Comparators in parallel — the flash ADC →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: open loop, Vout = A_OL(V+ − V−) with A_OL so large that any visible difference saturates the output, which is why the comparator\'s transfer is a step at Vin = Vref and why the reference divider\'s ratio, Vref = 5 · Rbottom/(Rtop + Rbottom), is the whole design. Closed loop, the feedback divider sets V− = Vout · R1/(R1 + Rf) and the amplifier settles where V− = V+, giving Vout = Vin(1 + Rf/R1) — inside the rails. The rails here are idealised at 0 and 5 V; real op-amps stop short of them by a few tenths of a volt (more for older parts), and slew rate and gain-bandwidth are deliberately out of scope.</p>';
+  const stElBA = $BA("schmittCard");
+  if (stElBA && stElBA.parentNode) stElBA.parentNode.insertBefore(oaSec, stElBA.nextSibling);
+  else { const cv = $BA("circuitsView"); if (cv) cv.appendChild(oaSec); }
+  oaSec.querySelector("[data-oalink='schmitt']").addEventListener("click", () => { if (!clickMenuKeyBA("schmitt-trigger")) jumpBA("opampCard"); });
+  oaSec.querySelector("[data-oalink='flash']").addEventListener("click", () => { if (!clickMenuKeyBA("flash-adc")) jumpBA("opampCard"); });
+  const rfHost = oaSec.querySelector("#ba-oa-rfs");
+  OA_RFS.forEach((rf, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = "ba-oa-rf" + i;
+    b.textContent = "Rf " + rf + " kΩ → gain " + oaGain(rf).toFixed(1).replace(/\.0$/, "");
+    b.addEventListener("click", () => { oa.rfSel = i; oaRender(); });
+    rfHost.appendChild(b);
+  });
+  const divHost = oaSec.querySelector("#ba-oa-divs");
+  OA_DIVIDERS.forEach((d, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = "ba-oa-div" + i;
+    b.textContent = d[0] + " kΩ · " + d[1] + " kΩ → Vref " + oaVref(d[0], d[1]).toFixed(2) + " V";
+    b.addEventListener("click", () => { oa.divSel = i; oaRender(); });
+    divHost.appendChild(b);
+  });
+  function oaScopeSVG() {
+    const W = 720, H = 240, L = 46, R = 10, T = 12, B = 28;
+    const iw = W - L - R, ih = H - T - B;
+    const vMin = -0.3, vMax = 5.9;
+    const X = f => L + f * iw;
+    const Y = v => T + (vMax - Math.max(vMin, Math.min(vMax, v))) / (vMax - vMin) * ih;
+    let s = '<svg class="ba-scope" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Op-amp scope">';
+    [0, 2.5, 5].forEach(v => {
+      s += '<line x1="' + L + '" y1="' + Y(v) + '" x2="' + (W - R) + '" y2="' + Y(v) + '" style="stroke:var(--border);stroke-width:1"/>';
+      s += '<text x="' + (L - 5) + '" y="' + (Y(v) + 4) + '" font-size="10" text-anchor="end" fill="var(--ink)">' + v.toFixed(1) + " V</text>";
+    });
+    s += '<line x1="' + L + '" y1="' + Y(5) + '" x2="' + (W - R) + '" y2="' + Y(5) + '" style="stroke:var(--red);stroke-width:1.4;stroke-dasharray:5 4"/>';
+    s += '<text x="' + (W - R) + '" y="' + (Y(5) - 5) + '" font-size="10" text-anchor="end" fill="var(--red)">+rail 5 V</text>';
+    const N = 240;
+    const path = fn => { let d = ""; for (let i = 0; i <= N; i++) { const f = i / N; d += (i ? "L" : "M") + X(f).toFixed(1) + " " + Y(fn(f)).toFixed(1) + " "; } return d; };
+    if (oa.mode === "comp") {
+      const vref = oaVref(OA_DIVIDERS[oa.divSel][0], OA_DIVIDERS[oa.divSel][1]);
+      s += '<line x1="' + L + '" y1="' + Y(vref) + '" x2="' + (W - R) + '" y2="' + Y(vref) + '" style="stroke:var(--amber);stroke-width:1.6;stroke-dasharray:2 3"/>';
+      s += '<text x="' + (L + 4) + '" y="' + (Y(vref) - 5) + '" font-size="10" fill="var(--ink)">Vref ' + vref.toFixed(2) + " V</text>";
+      s += '<path d="' + path(f => oaCompOut(oaTri(f), vref)) + '" fill="none" style="stroke:var(--green);stroke-width:2.2"/>';
+      s += '<path d="' + path(f => oaTri(f)) + '" fill="none" style="stroke:var(--ink);stroke-width:1.6"/>';
+      const vin = oaTri(oa.phase), vout = oaCompOut(vin, vref);
+      s += '<circle cx="' + X(oa.phase) + '" cy="' + Y(vin) + '" r="4.5" fill="var(--ink)"/>';
+      s += '<circle cx="' + X(oa.phase) + '" cy="' + Y(vout) + '" r="4.5" fill="var(--green)"/>';
+      s += '<text x="' + L + '" y="' + (H - 8) + '" font-size="10" fill="var(--ink)">black: Vin (triangle sweep) · green: Vout — a rail, never in between</text>';
+    } else {
+      const g = oaGain(OA_RFS[oa.rfSel]);
+      s += '<path d="' + path(f => oaAmpRaw(g, f)) + '" fill="none" style="stroke:var(--red);stroke-width:1.2;stroke-dasharray:4 4;opacity:.75"/>';
+      s += '<path d="' + path(f => oaAmpOut(g, f)) + '" fill="none" style="stroke:var(--green);stroke-width:2.2"/>';
+      s += '<path d="' + path(f => oaVin(f)) + '" fill="none" style="stroke:var(--ink);stroke-width:1.6"/>';
+      const vin = oaVin(oa.phase), vout = oaAmpOut(g, oa.phase);
+      s += '<circle cx="' + X(oa.phase) + '" cy="' + Y(vin) + '" r="4.5" fill="var(--ink)"/>';
+      s += '<circle cx="' + X(oa.phase) + '" cy="' + Y(vout) + '" r="4.5" fill="var(--green)"/>';
+      s += '<text x="' + L + '" y="' + (H - 8) + '" font-size="10" fill="var(--ink)">black: sensor Vin · green: Vout · dashed red: the ideal output the rail will not allow</text>';
+    }
+    s += "</svg>";
+    return s;
+  }
+  function oaRender() {
+    oaSec.querySelector("#ba-oa-modeAmp").classList.toggle("primary", oa.mode === "amp");
+    oaSec.querySelector("#ba-oa-modeComp").classList.toggle("primary", oa.mode === "comp");
+    oaSec.querySelector("#ba-oa-ampctl").hidden = oa.mode !== "amp";
+    oaSec.querySelector("#ba-oa-compctl").hidden = oa.mode !== "comp";
+    OA_RFS.forEach((rf, i) => { oaSec.querySelector("#ba-oa-rf" + i).classList.toggle("primary", i === oa.rfSel); });
+    OA_DIVIDERS.forEach((d, i) => { oaSec.querySelector("#ba-oa-div" + i).classList.toggle("primary", i === oa.divSel); });
+    oaSec.querySelector("#ba-oa-svg").innerHTML = oaScopeSVG();
+    const host = oaSec.querySelector("#ba-oa-state"); host.innerHTML = "";
+    const warn = oaSec.querySelector("#ba-oa-warn");
+    const tr = oaSec.querySelector("#ba-oa-trace");
+    let cells = [];
+    if (oa.mode === "comp") {
+      const vref = oaVref(OA_DIVIDERS[oa.divSel][0], OA_DIVIDERS[oa.divSel][1]);
+      const vin = oaTri(oa.phase), vout = oaCompOut(vin, vref);
+      cells = [
+        [vref.toFixed(2) + " V", "reference, from the divider", false],
+        [vin.toFixed(2) + " V", "Vin at the sweep marker", false],
+        [vout.toFixed(0) + " V", "Vout — fully on or fully off", true],
+        [vin > vref ? "Vin above Vref" : "Vin below Vref", "the whole decision", false]
+      ];
+      warn.hidden = true;
+      tr.innerHTML = "The comparator has no middle state to draw: the instant the sweep carries Vin past " + vref.toFixed(2) + " V the output is at the opposite rail. Feed it a slow, noisy real sensor instead of this clean ramp and it will cross that line many times per crossing — the chatter the Schmitt trigger's hysteresis exists to stop.";
+    } else {
+      const g = oaGain(OA_RFS[oa.rfSel]);
+      const vin = oaVin(oa.phase), ideal = oaAmpRaw(g, oa.phase), vout = oaAmpOut(g, oa.phase);
+      const cf = oaClipFrac(g);
+      cells = [
+        ["× " + g.toFixed(1).replace(/\.0$/, ""), "gain = 1 + Rf/R1", false],
+        [vin.toFixed(2) + " V", "sensor Vin at the marker", false],
+        [ideal.toFixed(2) + " V", "ideal Vout = gain × Vin", false],
+        [vout.toFixed(2) + " V", "real Vout, after the rails", vout !== ideal],
+        [(cf * 100).toFixed(1) + "%", "of each cycle flattened at the rail", cf > 0]
+      ];
+      if (cf > 0) {
+        warn.hidden = false;
+        warn.innerHTML = "<b>Saturation.</b> The ideal output peaks at " + (g * 0.9).toFixed(2) + " V, but the supply rail is 5 V: the real output stops at 5 V and stays there until the ideal comes back down, for <b>" + (cf * 100).toFixed(1) + "% of every cycle</b>. The gain has not changed and nothing is broken — the amplifier has run out of voltage. The fixes are a smaller Rf, a higher supply, or a smaller input: name which one a design can actually afford.";
+      } else warn.hidden = true;
+      tr.innerHTML = cf > 0
+        ? "Watch the dashed red ideal curve pass through the rail line while the green output runs flat along it: that flat stretch is the clipped peak, and it is information destroyed — no later stage can reconstruct the part of the wave that is missing."
+        : "At this gain the whole ideal swing, " + (g * 0.1).toFixed(2) + " to " + (g * 0.9).toFixed(2) + " V, fits inside the rails, so green and dashed red coincide: the amplifier is honest everywhere on the cycle. Raise Rf and find the gain where that stops being true.";
+    }
+    cells.forEach(([v, role, on]) => {
+      const d = document.createElement("div"); d.className = "seq-cell" + (on ? " one" : "");
+      d.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(d);
+    });
+    oaSec.querySelector("#ba-oa-verify").textContent = "Self-test at load: divider references 2.50 / 1.67 / 3.33 V and gains 2 / 3.2 / 5.7 / 11 exact; comparator output is a rail on both sides of the reference with exactly two transitions per sweep; amplifier clips 0%, 0%, 10.8%, 53.6% of the cycle at the four gains and never leaves the rails. All " + (OA_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  function oaSetControls(disabled) {
+    ["ba-oa-run", "ba-oa-phase"].forEach(id => { oaSec.querySelector("#" + id).disabled = disabled; });
+    OA_RFS.forEach((rf, i) => { oaSec.querySelector("#ba-oa-rf" + i).disabled = disabled; });
+    OA_DIVIDERS.forEach((d, i) => { oaSec.querySelector("#ba-oa-div" + i).disabled = disabled; });
+  }
+  oaSec.querySelector("#ba-oa-modeAmp").addEventListener("click", () => { oa.mode = "amp"; oaRender(); });
+  oaSec.querySelector("#ba-oa-modeComp").addEventListener("click", () => { oa.mode = "comp"; oaRender(); });
+  oaSec.querySelector("#ba-oa-phase").addEventListener("input", ev => { oa.phase = Number(ev.target.value) / 1000; oaRender(); });
+  oaSec.querySelector("#ba-oa-reset").addEventListener("click", () => { oa.phase = 0; oaSec.querySelector("#ba-oa-phase").value = 0; oaRender(); });
+  oaSec.querySelector("#ba-oa-run").addEventListener("click", () => {
+    const btn = oaSec.querySelector("#ba-oa-run");
+    if (oa.timer) { clearInterval(oa.timer); oa.timer = null; btn.textContent = "Run the sweep ▸"; return; }
+    btn.textContent = "Pause ■";
+    oa.timer = setInterval(() => {
+      oa.phase = (oa.phase + 0.004) % 1;
+      oaSec.querySelector("#ba-oa-phase").value = Math.round(oa.phase * 1000);
+      oaRender();
+    }, 40);
+  });
+  (function oaQuestion() {
+    oa.answered = false;
+    oaSetControls(true);
+    const correct = "Clips flat at the 5 V rail around each peak — saturation";
+    const opts = ["Follows the ideal swing exactly — 5.13 V is close enough", correct, "Falls to 0 V whenever the ideal output passes 5 V", "The op-amp lowers its own gain until the swing fits"];
+    oaSec.querySelector("#ba-oa-q").textContent = "Predict first: the amplifier below has Rf = 47 kΩ, a gain of 5.7. The sensor swings 0.10 to 0.90 V, so the ideal output would swing 0.57 to 5.13 V — but the supply rail is 5 V. What does the real output do?";
+    optBtnsBA(oaSec.querySelector("#ba-oa-opts"), opts, i => {
+      oa.answered = true;
+      oaSetControls(false);
+      const right = opts[i] === correct;
+      fbSetBA(oaSec.querySelector("#ba-oa-fb"), right, right
+        ? "Saturation. An op-amp cannot output a voltage it does not have: when the ideal output passes 5 V the real output stops at the rail and stays there until the ideal returns, cutting the top off every peak — at this gain, for about 11% of each cycle. The gain did not change; the supply ran out. Controls unlocked: raise Rf to 100 kΩ and watch the flat stretch grow past half the cycle."
+        : "It clips at the rail: no stage can output more than its supply, so the peaks flatten at 5 V instead of reaching 5.13 V — saturation, for about 11% of each cycle at this gain. Controls unlocked anyway: change Rf and watch the clipped fraction move.");
+      oaRender();
+    });
+  })();
+  oaRender();
+
+  /* ---------------- MENU REGISTRATION + COUNT REBUILD ---------------- */
+  function addMenuItemBA(groupName, afterKey, spec) {
+    const list = $BA("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BA("menuPanel"); if (p) p.hidden = true; const mb = $BA("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBA("Computer Architecture", "arch-branchpred", {
+    key: "btb-ras", label: "Branch target buffer & return-address stack — predicting where, not just whether",
+    hint: "The 2-bit counter predicts whether a branch goes, never where: add a target buffer and the loop and the calls land, but one RET serving two callers is wrong every time until a return-address stack remembers which call is coming back",
+    search: "branch target buffer btb return address stack ras branch prediction target misprediction call ret subroutine return address fetch front end pipeline simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBA("btbCard"); }
+  });
+  addMenuItemBA("Logic & Circuits", "led-matrix", {
+    key: "charlieplex", label: "Charlieplexing — six LEDs from three pins",
+    hint: "Three pins, each high, low or disconnected: six LEDs wired between every pair of pins, one lit at a time — and drive the idle pin by mistake and a second LED lights with the one you wanted",
+    search: "charlieplexing charlieplex led tri-state high impedance pin multiplexing scan duty cycle anode cathode gpio display wiring simulator lab",
+    level: "beginner", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBA("charlieCard"); }
+  });
+  addMenuItemBA("Logic & Circuits", "schmitt-trigger", {
+    key: "op-amp", label: "Op-amp lab — comparator & non-inverting amplifier",
+    hint: "One op-amp open-loop as a comparator against a divider reference, then closed-loop as an amplifier whose gain the feedback divider sets — until the output runs out of rail and saturates",
+    search: "op-amp opamp comparator non-inverting amplifier gain feedback resistor divider reference voltage saturation clipping rail sensor front end analog simulator lab",
+    level: "beginner", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBA("opampCard"); }
+  });
+  (function rebuildCountsBA() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBA = { total, counts };
+  })();
+})();
+</script>
