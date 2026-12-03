@@ -38848,3 +38848,805 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   })();
 })();
 </script>
+
+<style>
+/* ===== Round BB — RISC-V datapath words, framebuffer, priority inversion ===== */
+.bbx-table{border-collapse:collapse;margin:10px 0;font-size:13px}
+.bbx-table td,.bbx-table th{border:1px solid var(--border);padding:4px 8px;text-align:center;font-family:ui-monospace,Menlo,monospace}
+.bbx-table th{background:var(--surface);font-weight:700;font-family:inherit}
+.bbx-table tr.bbx-cur td{background:var(--surface);box-shadow:inset 0 0 0 1px var(--red)}
+.bbx-table tr.bbx-future{opacity:.42}
+.bbx-table td.bbx-bad{color:var(--red);font-weight:700}
+.bbx-table td.bbx-good{color:var(--green);font-weight:700}
+.bbx-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+.bbx-chip{border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface)}
+.bbx-chip.hot{box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.bbx-chip.dim{opacity:.55}
+.bbx-screen{width:100%;max-width:640px;height:auto;display:block;margin:10px 0}
+.bbx-gantt{display:flex;gap:2px;flex-wrap:nowrap;margin:6px 0;overflow-x:auto}
+.bbx-gcell{min-width:22px;text-align:center;padding:4px 0;font-family:ui-monospace,Menlo,monospace;font-size:12px;border:1px solid var(--border);border-radius:4px;background:var(--surface)}
+.bbx-gcell.tL{background:#dbeafe}.bbx-gcell.tM{background:#fef3c7}.bbx-gcell.tH{background:#dcfce7}
+.bbx-gcell.past{opacity:.45}.bbx-gcell.now{box-shadow:inset 0 0 0 2px var(--red);font-weight:700}
+.bbx-glab{min-width:118px;font-size:12px;padding:4px 6px 4px 0;font-family:ui-monospace,Menlo,monospace}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND BB — three new labs:
+   1) riscv-datapath — "RISC-V on the datapath — real instruction
+      words, decoded live" (Computer Architecture, card after the
+      single-cycle datapath stepper, menu after sys-datapath). The
+      stepper runs four hand-picked instructions; this lab puts
+      real 32-bit RV32I words on the same datapath: an encoder and
+      decoder for addi / add / sub / lw / sw / beq, the main-control
+      table the stepper names (RegWrite, ALUSrc, MemtoReg, MemRead,
+      MemWrite, Branch, ALUOp), and a nine-word program that sums
+      1..10, stores the total at byte 32 and loads it back. Each
+      executed instruction expands into the stepper's five stages
+      (Fetch, Decode, Execute, Memory, Write-back). Verified at
+      load: the nine words match hand-assembled constants, decode
+      round-trips, the run takes exactly 44 instructions and ends
+      with x5 = 55, x6 = 10, x7 = 10, mem[32] = 55, x9 = 55, the
+      partial sums run 1, 3, 6, ..., 55, the loop-back branch is
+      taken 9 times and the exit branch once, and a write to x0 is
+      discarded by the register file.
+   2) framebuffer — "Memory-mapped framebuffer — a screen is a
+      memory that glows" (Computer Architecture, card after the
+      address-decoding lab, menu after addr-decode). One of the
+      decoding lab's five unmapped slots is spent: slot 4,
+      0x8000-0x9FFF, chip-selects a framebuffer of 64 x 32 pixels
+      at one byte per pixel, so only the first 2,048 of the slot's
+      8,192 bytes back a pixel — decoded is not the same as backed.
+      A bus model routes every write by the same chip-selects as
+      the decoding lab; a VGA-style beam (80 clocks per line, 40
+      lines per frame, 64 x 32 visible) reads the byte under it.
+      Verified at load over the full 65,536-address space: the
+      framebuffer is selected at exactly the 8,192 addresses of
+      slot 4, exactly 2,048 addresses back a pixel, the offset to
+      pixel map is a bijection onto the 2,048 pixels, and one
+      3,200-clock frame reads every visible pixel exactly once,
+      returns the beam to (0,0), and holds hsync low for 320
+      clocks and vsync low for 240.
+   3) priority-inversion — "Priority inversion — the medium task
+      that outranks the high one" (Operating Systems, card after
+      the test-and-set lab, menu after test-and-set). A tick-based
+      preemptive priority scheduler runs three tasks and one lock:
+      L (priority 1, arrives t=0) takes the lock at t=1 and needs
+      4 ticks inside; H (priority 3, arrives t=3) blocks on the
+      lock at t=4; M (priority 2, arrives t=5) needs 10 ticks and
+      no lock. Without inheritance M outranks the lock holder, so
+      H waits 12 ticks: 2 for L's critical section and 10 for M —
+      the inversion. With inheritance L borrows H's priority while
+      H waits, the critical section finishes at once, and H waits
+      2. Verified at load: both schedules are produced by the
+      shipped engine and measured, not asserted — waits 12 vs 2,
+      inversion ticks 10 vs 0, H finishes at 19 vs 9, both
+      schedules take 22 ticks in total with every task's run ticks
+      equal to its program (L 8, M 10, H 4), and in inheritance
+      mode L's effective priority is 3 on every tick H is blocked
+      behind it.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBB() {
+  const $BB = id => document.getElementById(id);
+  function jumpBB(id) { const el = id && $BB(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBB(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBB(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBB(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hexBB = (v, w) => (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+  const hx = (v, w) => "0x" + hexBB(v, w);
+
+  /* ================================================================
+     1) RISC-V — the model. RV32I subset: addi, add, sub, lw, sw,
+     beq, decoded onto the single-cycle datapath the stepper above
+     draws. Control rows follow the main-control table for that
+     datapath (Patterson & Hennessy, RISC-V edition, fig. 4.22
+     style): ALUOp 00 forces add (loads, stores, addi), 01 forces
+     subtract (beq), 10 defers to funct7/funct3 (register ops).
+     ================================================================ */
+  const RV_OPC = { OPI: 0x13, OP: 0x33, LD: 0x03, ST: 0x23, BR: 0x63 };
+  function rvEncI(imm, rs1, f3, rd, op) { return (((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function rvEncR(f7, rs2, rs1, f3, rd, op) { return ((f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function rvEncS(imm, rs2, rs1, f3, op) { return ((((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | op) >>> 0; }
+  function rvEncB(imm, rs2, rs1, f3, op) {
+    return ((((imm >> 12) & 1) << 31) | (((imm >> 5) & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (((imm >> 1) & 0xF) << 8) | (((imm >> 11) & 1) << 7) | op) >>> 0;
+  }
+  function rvDec(w) {
+    const op = w & 0x7F, rd = (w >> 7) & 0x1F, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 0x1F, rs2 = (w >> 20) & 0x1F, f7 = (w >>> 25) & 0x7F;
+    let imm = null;
+    if (op === RV_OPC.OPI || op === RV_OPC.LD) { imm = (w >> 20) & 0xFFF; if (imm & 0x800) imm -= 0x1000; }
+    else if (op === RV_OPC.ST) { imm = (((w >>> 25) & 0x7F) << 5) | ((w >> 7) & 0x1F); if (imm & 0x800) imm -= 0x1000; }
+    else if (op === RV_OPC.BR) { imm = (((w >>> 31) & 1) << 12) | (((w >>> 7) & 1) << 11) | (((w >>> 25) & 0x3F) << 5) | (((w >>> 8) & 0xF) << 1); if (imm & 0x1000) imm -= 0x2000; }
+    return { op, rd, f3, rs1, rs2, f7, imm };
+  }
+  const RV_CTL = {
+    rtype: { RegWrite: 1, ALUSrc: 0, MemtoReg: 0, MemRead: 0, MemWrite: 0, Branch: 0, ALUOp: "10" },
+    itype: { RegWrite: 1, ALUSrc: 1, MemtoReg: 0, MemRead: 0, MemWrite: 0, Branch: 0, ALUOp: "00" },
+    load: { RegWrite: 1, ALUSrc: 1, MemtoReg: 1, MemRead: 1, MemWrite: 0, Branch: 0, ALUOp: "00" },
+    store: { RegWrite: 0, ALUSrc: 1, MemtoReg: "X", MemRead: 0, MemWrite: 1, Branch: 0, ALUOp: "00" },
+    branch: { RegWrite: 0, ALUSrc: 0, MemtoReg: "X", MemRead: 0, MemWrite: 0, Branch: 1, ALUOp: "01" }
+  };
+  function rvKind(d) {
+    if (d.op === RV_OPC.OP) return "rtype";
+    if (d.op === RV_OPC.OPI) return "itype";
+    if (d.op === RV_OPC.LD) return "load";
+    if (d.op === RV_OPC.ST) return "store";
+    if (d.op === RV_OPC.BR) return "branch";
+    return "unknown";
+  }
+  function rvAsm(d, pc) {
+    const r = n => "x" + n;
+    switch (rvKind(d)) {
+      case "rtype": return (d.f7 === 0x20 ? "sub " : "add ") + r(d.rd) + ", " + r(d.rs1) + ", " + r(d.rs2);
+      case "itype": return "addi " + r(d.rd) + ", " + r(d.rs1) + ", " + d.imm;
+      case "load": return "lw " + r(d.rd) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "store": return "sw " + r(d.rs2) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "branch": return "beq " + r(d.rs1) + ", " + r(d.rs2) + ", " + (d.imm >= 0 ? "+" : "") + d.imm;
+      default: return "??";
+    }
+  }
+  const RV_PROG = [
+    { addr: 0x00, word: rvEncI(0, 0, 0, 5, RV_OPC.OPI), note: "sum = 0" },
+    { addr: 0x04, word: rvEncI(0, 0, 0, 6, RV_OPC.OPI), note: "i = 0" },
+    { addr: 0x08, word: rvEncI(10, 0, 0, 7, RV_OPC.OPI), note: "n = 10" },
+    { addr: 0x0C, word: rvEncI(1, 6, 0, 6, RV_OPC.OPI), note: "loop: i = i + 1" },
+    { addr: 0x10, word: rvEncR(0, 6, 5, 0, 5, RV_OPC.OP), note: "sum = sum + i" },
+    { addr: 0x14, word: rvEncB(8, 7, 6, 0, RV_OPC.BR), note: "if i == n, leave the loop" },
+    { addr: 0x18, word: rvEncB(-12, 0, 0, 0, RV_OPC.BR), note: "else go round again" },
+    { addr: 0x1C, word: rvEncS(32, 5, 0, 2, RV_OPC.ST), note: "store the total at byte 32" },
+    { addr: 0x20, word: rvEncI(32, 0, 2, 9, RV_OPC.LD), note: "and load it back into x9" }
+  ];
+  const RV_KNOWN = [0x00000293, 0x00000313, 0x00A00393, 0x00130313, 0x006282B3, 0x00730463, 0xFE000AE3, 0x02502023, 0x02002483];
+  function rvRun(prog, cap) {
+    const byAddr = {}; prog.forEach(p => byAddr[p.addr] = p.word);
+    const regs = new Array(32).fill(0), mem = {};
+    let pc = 0, steps = 0; const trace = [];
+    while (byAddr[pc] !== undefined && steps < (cap || 10000)) {
+      const w = byAddr[pc], d = rvDec(w), kind = rvKind(d), ctl = RV_CTL[kind];
+      const aVal = regs[d.rs1];
+      const bVal = (kind === "rtype" || kind === "branch") ? regs[d.rs2] : d.imm;
+      let alu, zero = false;
+      if (kind === "rtype") alu = d.f7 === 0x20 ? aVal - bVal : aVal + bVal;
+      else if (kind === "branch") { alu = aVal - bVal; zero = alu === 0; }
+      else alu = aVal + bVal;
+      alu = alu | 0;
+      let memAddr = null, memVal = null, wbReg = null, wbVal = null;
+      if (kind === "load") { memAddr = alu; memVal = mem[alu] || 0; wbReg = d.rd; wbVal = memVal; }
+      else if (kind === "store") { memAddr = alu; memVal = regs[d.rs2]; mem[alu] = memVal; }
+      else if (kind === "rtype" || kind === "itype") { wbReg = d.rd; wbVal = alu; }
+      if (wbReg !== null && wbReg !== 0) regs[wbReg] = wbVal;
+      regs[0] = 0;
+      const taken = kind === "branch" && zero;
+      const next = taken ? pc + d.imm : pc + 4;
+      trace.push({ pc, word: w, asm: rvAsm(d, pc), d, kind, ctl, aVal, bVal, alu, zero, memAddr, memVal, wbReg, wbVal, taken, next });
+      pc = next; steps++;
+    }
+    return { regs, mem, steps, trace, halted: byAddr[pc] === undefined };
+  }
+  function rvVerify() {
+    const wordsOk = RV_PROG.every((p, i) => p.word === RV_KNOWN[i]);
+    const rtOk = RV_PROG.every(p => {
+      const d = rvDec(p.word), k = rvKind(d);
+      const re = k === "rtype" ? rvEncR(d.f7, d.rs2, d.rs1, d.f3, d.rd, d.op)
+        : k === "store" ? rvEncS(d.imm, d.rs2, d.rs1, d.f3, d.op)
+        : k === "branch" ? rvEncB(d.imm, d.rs2, d.rs1, d.f3, d.op)
+        : rvEncI(d.imm, d.rs1, d.f3, d.rd, d.op);
+      return re === p.word;
+    });
+    const run = rvRun(RV_PROG);
+    const sums = run.trace.filter(t => t.kind === "rtype").map(t => t.wbVal);
+    const sumsOk = JSON.stringify(sums) === JSON.stringify([1, 3, 6, 10, 15, 21, 28, 36, 45, 55]);
+    const backTaken = run.trace.filter(t => t.taken && t.d.imm < 0).length;
+    const fwdTaken = run.trace.filter(t => t.taken && t.d.imm > 0).length;
+    const endOk = run.halted && run.steps === 44 && run.regs[5] === 55 && run.regs[6] === 10 && run.regs[7] === 10 && run.regs[9] === 55 && run.mem[32] === 55;
+    const x0Prog = [{ addr: 0, word: rvEncI(5, 0, 0, 0, RV_OPC.OPI) }];
+    const x0Run = rvRun(x0Prog);
+    const x0Ok = x0Run.regs[0] === 0 && x0Run.steps === 1;
+    const ctlOk = RV_CTL.load.MemRead === 1 && RV_CTL.store.MemWrite === 1 && RV_CTL.branch.Branch === 1 && RV_CTL.rtype.ALUSrc === 0 && RV_CTL.itype.ALUSrc === 1 && RV_CTL.load.MemtoReg === 1;
+    const lwEntry = run.trace[run.trace.length - 1];
+    const lwOk = lwEntry.kind === "load" && lwEntry.memVal === 55 && lwEntry.wbVal === 55;
+    return { wordsOk, rtOk, sumsOk, backTaken, fwdTaken, endOk, x0Ok, ctlOk, lwOk,
+      steps: run.steps, pass: wordsOk && rtOk && sumsOk && backTaken === 9 && fwdTaken === 1 && endOk && x0Ok && ctlOk && lwOk };
+  }
+  const RV_V = rvVerify();
+  const RV_RUN = rvRun(RV_PROG);
+
+  /* ================================================================
+     2) FRAMEBUFFER — the model. Same 16-bit map as the decoding
+     lab: eight 8 KiB slots on A15-A13; ROM slot 0, RAM slot 1,
+     I/O slot 7 — and now the framebuffer at slot 4. The screen is
+     64 x 32 pixels, one byte each: offsets 0x000-0x7FF of the
+     window. The beam counts 80 clocks a line (64 visible, then
+     front porch 4, sync 8, back porch 4) and 40 lines a frame
+     (32 visible, then front porch 2, sync 3, back porch 3).
+     ================================================================ */
+  const FB_W = 64, FB_H = 32, FB_BASE = 0x8000, FB_BYTES = FB_W * FB_H;
+  const FB_HTOT = 80, FB_VTOT = 40, FB_HS0 = 68, FB_HS1 = 76, FB_VS0 = 34, FB_VS1 = 37;
+  function fbDecode(addr) {
+    const slot = (addr >> 13) & 7;
+    if (slot === 0) return "ROM"; if (slot === 1) return "RAM";
+    if (slot === 4) return "FB"; if (slot === 7) return "IO";
+    return null;
+  }
+  function fbPixelAt(addr) {
+    if (fbDecode(addr) !== "FB") return -1;
+    const off = addr - FB_BASE;
+    return off < FB_BYTES ? off : -1;
+  }
+  function fbBeamFrame() {
+    let h = 0, v = 0, reads = 0, hs = 0, vs = 0; const seen = {};
+    for (let t = 0; t < FB_HTOT * FB_VTOT; t++) {
+      if (h >= FB_HS0 && h < FB_HS1) hs++;
+      if (v >= FB_VS0 && v < FB_VS1) vs++;
+      if (h < FB_W && v < FB_H) { const idx = v * FB_W + h; seen[idx] = (seen[idx] || 0) + 1; reads++; }
+      h++; if (h === FB_HTOT) { h = 0; v++; if (v === FB_VTOT) v = 0; }
+    }
+    return { backHome: h === 0 && v === 0, reads, distinct: Object.keys(seen).length,
+      eachOnce: Object.keys(seen).every(k => seen[k] === 1), hs, vs };
+  }
+  function fbVerify() {
+    let fbSel = 0, pixAddrs = 0; const pixSet = {};
+    for (let a = 0; a < 65536; a++) {
+      if (fbDecode(a) === "FB") fbSel++;
+      const p = fbPixelAt(a);
+      if (p >= 0) { pixAddrs++; pixSet[p] = true; }
+    }
+    const decodeOk = fbSel === 8192 && pixAddrs === 2048 && Object.keys(pixSet).length === 2048;
+    const spotsOk = fbPixelAt(0x8000) === 0 && fbPixelAt(0x87FF) === 2047 && fbPixelAt(0x8400) === 1024 &&
+      fbPixelAt(0x8800) === -1 && fbDecode(0x8800) === "FB" && fbPixelAt(0x9000) === -1 &&
+      fbDecode(0x7FFF) === null && fbDecode(0xE000) === "IO" && fbDecode(0x2000) === "RAM" && fbDecode(0x0000) === "ROM";
+    const beam = fbBeamFrame();
+    const beamOk = beam.backHome && beam.reads === 2048 && beam.distinct === 2048 && beam.eachOnce && beam.hs === 320 && beam.vs === 240;
+    return { decodeOk, spotsOk, beamOk, fbSel, pixAddrs, beam,
+      pass: decodeOk && spotsOk && beamOk };
+  }
+  const FB_V = fbVerify();
+  function fbPattern(name) {
+    const writes = [];
+    const put = (x, y, val) => writes.push({ addr: FB_BASE + y * FB_W + x, data: val === undefined ? 0xFF : val, x, y });
+    if (name === "border") {
+      for (let x = 0; x < FB_W; x++) { put(x, 0); put(x, FB_H - 1); }
+      for (let y = 1; y < FB_H - 1; y++) { put(0, y); put(FB_W - 1, y); }
+    } else if (name === "cross") {
+      for (let i = 0; i < FB_H; i++) { put(2 * i, i); put(FB_W - 1 - 2 * i, i); }
+    } else if (name === "all") {
+      for (let y = 0; y < FB_H; y++) for (let x = 0; x < FB_W; x++) put(x, y);
+    }
+    return writes;
+  }
+
+  /* ================================================================
+     3) PRIORITY INVERSION — the model. A tick-based preemptive
+     priority scheduler (higher number wins). Zero-time actions
+     (lock, unlock, arrivals) resolve at the start of a tick; the
+     selected task then runs one tick. With inheritance on, a lock
+     holder's effective priority rises to the highest priority of
+     any task blocked on the lock.
+     ================================================================ */
+  function piTask(name, prio, arrival, steps) {
+    return { name, prio, arrival, steps: steps.map(s => s.slice()), pc: 0, runLeft: 0, state: "future", blockTick: -1, acquireTick: -1, finish: -1 };
+  }
+  function piSim(inherit) {
+    const tasks = [
+      piTask("L", 1, 0, [["run", 1], ["lock"], ["run", 4], ["unlock"], ["run", 3]]),
+      piTask("H", 3, 3, [["run", 1], ["lock"], ["run", 2], ["unlock"], ["run", 1]]),
+      piTask("M", 2, 5, [["run", 10]])
+    ];
+    const byName = {}; tasks.forEach(t => byName[t.name] = t);
+    const H = byName.H;
+    let holder = null, t = 0;
+    const gantt = [], frames = [];
+    function effPri(task) {
+      let p = task.prio;
+      if (inherit && holder === task.name) tasks.forEach(o => { if (o.state === "blocked") p = Math.max(p, o.prio); });
+      return p;
+    }
+    function startStep(task) { const s = task.steps[task.pc]; task.runLeft = s && s[0] === "run" ? s[1] : 0; }
+    function advance(task) { task.pc++; if (task.pc >= task.steps.length) { task.state = "done"; task.finish = t + 1; } else startStep(task); }
+    let guard = 0;
+    while (tasks.some(x => x.state !== "done") && guard++ < 1000) {
+      const events = [];
+      tasks.forEach(x => { if (x.state === "future" && x.arrival === t) { x.state = "ready"; startStep(x); events.push(x.name + " arrives"); } });
+      let ran = null;
+      for (let iter = 0; iter < 50; iter++) {
+        const ready = tasks.filter(x => x.state === "ready");
+        if (!ready.length) break;
+        ready.sort((a, b) => effPri(b) - effPri(a) || b.prio - a.prio || a.arrival - b.arrival);
+        const cur = ready[0], step = cur.steps[cur.pc];
+        if (!step) { cur.state = "done"; cur.finish = t + 1; continue; }
+        if (step[0] === "lock") {
+          if (holder === null) { holder = cur.name; if (cur.name === "H") H.acquireTick = t; events.push(cur.name + " takes the lock"); advance(cur); continue; }
+          cur.state = "blocked"; if (cur.name === "H" && H.blockTick < 0) H.blockTick = t;
+          events.push(cur.name + " blocks on the lock (held by " + holder + ")"); continue;
+        }
+        if (step[0] === "unlock") {
+          holder = null; events.push(cur.name + " releases the lock");
+          tasks.forEach(o => { if (o.state === "blocked") { o.state = "ready"; events.push(o.name + " is unblocked"); } });
+          advance(cur); continue;
+        }
+        cur.runLeft--; ran = cur.name;
+        if (cur.runLeft === 0) advance(cur);
+        break;
+      }
+      gantt.push(ran || "·");
+      frames.push({ t, ran, holder, events,
+        eff: { L: effPri(byName.L), M: effPri(byName.M), H: effPri(byName.H) },
+        state: { L: byName.L.state, M: byName.M.state, H: byName.H.state } });
+      t++;
+    }
+    const inWindow = i => H.blockTick >= 0 && i >= H.blockTick && i < H.acquireTick;
+    return { gantt, frames, makespan: t, hWait: H.acquireTick - H.blockTick, hBlock: H.blockTick, hAcquire: H.acquireTick,
+      hFinish: H.finish, mFinish: byName.M.finish, lFinish: byName.L.finish,
+      invTicks: gantt.filter((g, i) => inWindow(i) && g === "M").length,
+      csTicks: gantt.filter((g, i) => inWindow(i) && g === "L").length,
+      totals: { L: gantt.filter(g => g === "L").length, M: gantt.filter(g => g === "M").length, H: gantt.filter(g => g === "H").length } };
+  }
+  function piVerify() {
+    const no = piSim(false), yes = piSim(true);
+    const totalsOk = s => s.totals.L === 8 && s.totals.M === 10 && s.totals.H === 4;
+    const boostOk = yes.frames.every((f, i) => {
+      const hBlocked = i >= yes.hBlock && i < yes.hAcquire;
+      return !hBlocked || f.holder !== "L" || f.eff.L === 3;
+    }) && yes.frames[5].eff.L === 3 && no.frames[5].eff.L === 1;
+    return { no, yes, totalsOk: totalsOk(no) && totalsOk(yes), boostOk,
+      pass: no.hWait === 12 && yes.hWait === 2 && no.invTicks === 10 && yes.invTicks === 0 &&
+        no.csTicks === 2 && yes.csTicks === 2 && no.hFinish === 19 && yes.hFinish === 9 &&
+        no.makespan === 22 && yes.makespan === 22 && totalsOk(no) && totalsOk(yes) && boostOk };
+  }
+  const PI_V = piVerify();
+
+  window.__riscvDatapath = { encI: rvEncI, encR: rvEncR, encS: rvEncS, encB: rvEncB, dec: rvDec, run: rvRun, prog: RV_PROG, ctl: RV_CTL, verify: rvVerify };
+  window.__framebuffer = { decode: fbDecode, pixelAt: fbPixelAt, beamFrame: fbBeamFrame, pattern: fbPattern, verify: fbVerify, W: FB_W, H: FB_H, BASE: FB_BASE };
+  window.__priorityInversion = { sim: piSim, verify: piVerify };
+  try {
+    window.__riscvCheck = RV_V;
+    window.__framebufferCheck = FB_V;
+    window.__priorityInversionCheck = PI_V;
+    window.__roundBBSelfTest = { riscv: RV_V, framebuffer: FB_V, inversion: PI_V };
+    const bad = Object.keys(window.__roundBBSelfTest).filter(k => !window.__roundBBSelfTest[k].pass);
+    if (bad.length && window.console) console.warn("[Round BB self-test] failures:", bad);
+  } catch (e) { window.__roundBBSelfTest = { error: String(e && e.message || e) }; }
+
+  /* ================================================================
+     1) RISC-V — the card (Computer Architecture, chained after the
+     single-cycle datapath stepper).
+     ================================================================ */
+  const rv = { idx: 0, stage: 0, answered: false, decIdx: 4 };
+  const RV_STAGES = ["Fetch", "Decode", "Execute", "Memory", "Write-back"];
+  const rvSec = document.createElement("section");
+  rvSec.className = "card stage-card"; rvSec.id = "riscvCard"; rvSec.style.marginTop = "16px";
+  rvSec.innerHTML =
+    "<h2>RISC-V on the datapath — real instruction words, decoded live</h2>" +
+    '<p class="what">The stepper above runs four hand-picked instructions with values you type in. This lab runs the same single-cycle datapath on <b>real 32-bit RV32I words</b>: each word is split into opcode, registers, funct fields and immediate in front of you, the control unit raises the signals from the datapath table (RegWrite, ALUSrc, MemtoReg, MemRead, MemWrite, Branch, ALUOp), and a nine-word program sums 1 + 2 + … + 10, stores the total in memory and loads it back. Step stage by stage through one instruction — Fetch, Decode, Execute, Memory, Write-back — or run all 44 instructions the program executes.</p>' +
+    '<div class="ctrl-label">The program — nine words, assembled by the encoder on this card</div>' +
+    '<div id="bb-rv-progwrap" style="overflow-x:auto"></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="bb-rv-stage">Step one stage ▸</button><button type="button" class="btn" id="bb-rv-instr">Step whole instruction ▸</button><button type="button" class="btn" id="bb-rv-run">Run to the end ▸</button><button type="button" class="btn" id="bb-rv-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bb-rv-state" style="margin-top:6px"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Register file and data memory, right now</div>' +
+    '<div class="bbx-chips" id="bb-rv-regs"></div>' +
+    '<div class="ac-trace" id="bb-rv-trace" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Decode any word in the program</div>' +
+    '<div class="tool-controls"><label>Word <select id="bb-rv-decsel"></select></label></div>' +
+    '<div id="bb-rv-decwrap" style="overflow-x:auto"></div>' +
+    '<div class="decimal-line" id="bb-rv-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bb-rv-q"></span><span id="bb-rv-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bb-rv-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-rvlink="stepper">The datapath this runs on — the single-cycle stepper →</button><button type="button" class="btn" data-rvlink="btb">What the front end guesses before decode — branch target buffer →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: this is the single-cycle control of Patterson &amp; Hennessy\'s RISC-V datapath, so the control signals are a function of the opcode (and, through ALU control, of funct7/funct3) alone, and every instruction completes in one pass — CPI 1 by construction, at the price of a cycle long enough for the slowest instruction, the load. Branch targets are PC + the sign-extended B-immediate, which the decoder reconstructs from bits scattered across the word (31, 7, 30–25, 11–8) so that the datapath\'s adders sit where the encoding wants them. x0 is not a register but a constant: the register file discards writes to it, which the self-test exercises with an addi aimed at x0.</p>';
+  const dpElBB = $BB("sys-datapath");
+  if (dpElBB && dpElBB.parentNode) dpElBB.parentNode.insertBefore(rvSec, dpElBB.nextSibling);
+  else { const av = $BB("sysArch"); if (av) av.appendChild(rvSec); }
+  rvSec.querySelector("[data-rvlink='stepper']").addEventListener("click", () => { if (!clickMenuKeyBB("sys-datapath")) jumpBB("riscvCard"); });
+  rvSec.querySelector("[data-rvlink='btb']").addEventListener("click", () => { if (!clickMenuKeyBB("btb-ras")) jumpBB("riscvCard"); });
+  function rvStateAt(idx, stage) {
+    const regs = new Array(32).fill(0), mem = {};
+    for (let i = 0; i < idx && i < RV_RUN.trace.length; i++) {
+      const t = RV_RUN.trace[i];
+      if (t.kind === "store") mem[t.memAddr] = t.memVal;
+      if (t.wbReg !== null && t.wbReg !== 0) regs[t.wbReg] = t.wbVal;
+    }
+    if (idx < RV_RUN.trace.length) {
+      const t = RV_RUN.trace[idx];
+      if (stage >= 3 && t.kind === "store") mem[t.memAddr] = t.memVal;
+      if (stage >= 4 && t.wbReg !== null && t.wbReg !== 0) regs[t.wbReg] = t.wbVal;
+    }
+    regs[0] = 0;
+    return { regs, mem };
+  }
+  function rvStageText(t, stage) {
+    const d = t.d, c = t.ctl;
+    if (stage === 0) return "FETCH — PC = " + hx(t.pc, 2) + ". Instruction memory returns the word " + hx(t.word, 8) + ", and PC + 4 = " + hx(t.pc + 4, 2) + " is computed and waits: nothing has been decoded yet, so no control signal is up.";
+    if (stage === 1) {
+      const fields = "opcode " + hexBB(d.op, 2) + "h, rd = x" + d.rd + ", funct3 = " + hexBB(d.f3, 1) + ", rs1 = x" + d.rs1 + ", rs2 = x" + d.rs2 + ", funct7 = " + hexBB(d.f7, 2) + "h" + (d.imm !== null ? ", immediate = " + d.imm : "");
+      return "DECODE — " + fields + ". The word is \"" + t.asm + "\". Control answers from the opcode alone: RegWrite " + c.RegWrite + " · ALUSrc " + c.ALUSrc + " · MemtoReg " + c.MemtoReg + " · MemRead " + c.MemRead + " · MemWrite " + c.MemWrite + " · Branch " + c.Branch + " · ALUOp " + c.ALUOp + ".";
+    }
+    if (stage === 2) {
+      if (t.kind === "branch") return "EXECUTE — ALUSrc = 0, so the ALU gets both registers: x" + d.rs1 + " − x" + d.rs2 + " = " + t.aVal + " − " + t.bVal + " = " + t.alu + ", so Zero = " + (t.zero ? 1 : 0) + ". In parallel the branch adder forms PC + " + d.imm + " = " + hx(t.pc + d.imm, 2) + ", in case the branch is taken.";
+      const opWord = t.kind === "rtype" ? (d.f7 === 0x20 ? "subtracts" : "adds") : "adds";
+      const bDesc = c.ALUSrc === 1 ? "the sign-extended immediate " + d.imm : "register x" + d.rs2 + " = " + t.bVal;
+      return "EXECUTE — the ALU " + opWord + ": input A is x" + d.rs1 + " = " + t.aVal + ", input B is " + bDesc + " (ALUSrc = " + c.ALUSrc + " chose it). Result: " + t.alu + ".";
+    }
+    if (stage === 3) {
+      if (t.kind === "load") return "MEMORY — MemRead = 1: data memory is read at the ALU's address, byte " + t.memAddr + ", and returns " + t.memVal + ". Nothing is written anywhere in this stage.";
+      if (t.kind === "store") return "MEMORY — MemWrite = 1: data memory at byte " + t.memAddr + " takes the value read from x" + d.rs2 + ". Memory[" + t.memAddr + "] ← " + t.memVal + ". The register file is not touched.";
+      return "MEMORY — MemRead and MemWrite are both 0, so data memory is idle and the ALU result (or the value it computed) passes through untouched. This stage costs this instruction nothing but time — the single-cycle tax.";
+    }
+    if (t.kind === "branch") return "WRITE-BACK — RegWrite = 0, so the register file keeps every value. The PC mux decides: Branch = 1 and Zero = " + (t.zero ? 1 : 0) + ", so the next PC is " + hx(t.next, 2) + (t.taken ? " — the branch target, not PC + 4." : " — the branch falls through to PC + 4.");
+    if (t.wbReg !== null) return "WRITE-BACK — RegWrite = 1 and MemtoReg = " + t.ctl.MemtoReg + ", so x" + t.wbReg + " ← " + t.wbVal + (t.kind === "load" ? " (the word memory returned)" : " (the ALU result)") + ". Next PC = " + hx(t.next, 2) + ".";
+    return "WRITE-BACK — nothing is written. Next PC = " + hx(t.next, 2) + ".";
+  }
+  function rvRender() {
+    const total = RV_RUN.trace.length;
+    const done = rv.idx >= total;
+    const t = done ? null : RV_RUN.trace[rv.idx];
+    let ph = '<table class="bbx-table"><tr><th>address</th><th>word</th><th>assembly</th><th>what it does</th></tr>';
+    RV_PROG.forEach(p => {
+      ph += "<tr" + (t && t.pc === p.addr ? ' class="bbx-cur"' : "") + "><td>" + hx(p.addr, 2) + "</td><td>" + hx(p.word, 8) + "</td><td>" + rvAsm(rvDec(p.word), p.addr) + "</td><td>" + p.note + "</td></tr>";
+    });
+    ph += "</table>";
+    rvSec.querySelector("#bb-rv-progwrap").innerHTML = ph;
+    const st = rvStateAt(rv.idx, rv.stage);
+    const host = rvSec.querySelector("#bb-rv-state"); host.innerHTML = "";
+    const cells = [
+      [done ? "—" : hx(t.pc, 2), "PC (next fetch)", !done],
+      [done ? "halted" : t.asm, done ? "PC ran off the end of the program" : "instruction " + (rv.idx + 1) + " of " + total, false],
+      [done ? "all five done" : RV_STAGES[rv.stage], "stage within this instruction", !done],
+      [String(rv.idx) + " / " + total, "instructions completed", false],
+      [String(st.regs[5]), "x5 — the running sum", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const dv = document.createElement("div"); dv.className = "seq-cell" + (on ? " one" : "");
+      dv.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(dv);
+    });
+    let rh = '<span class="ry-role">registers:</span>';
+    [0, 5, 6, 7, 9].forEach(r => { rh += '<span class="bbx-chip' + (t && t.wbReg === r && rv.stage >= 4 ? " hot" : "") + '">x' + r + " = " + st.regs[r] + "</span>"; });
+    rh += '<span class="bbx-chip' + (t && t.kind === "store" && rv.stage >= 3 ? " hot" : "") + '">mem[32] = ' + (st.mem[32] === undefined ? "—" : st.mem[32]) + "</span>";
+    rvSec.querySelector("#bb-rv-regs").innerHTML = rh;
+    const tr = rvSec.querySelector("#bb-rv-trace");
+    if (done) tr.textContent = "Program finished: " + total + " instructions executed. x5 = 55 (the sum), mem[32] = 55 (the store landed), x9 = 55 (the load read it back). The loop-back branch was taken 9 times, the exit branch once, and every other pass through the loop cost exactly four instructions.";
+    else if (rv.idx === 0 && rv.stage === 0) tr.textContent = "Loaded paused at the first Fetch. Step one stage at a time and watch each instruction cross the same five stages the stepper draws — the only thing that changes from instruction to instruction is the control row and which boxes have work to do.";
+    else tr.textContent = rvStageText(t, rv.stage);
+    const sel = rvSec.querySelector("#bb-rv-decsel");
+    if (!sel.options.length) RV_PROG.forEach((p, i) => { const o = document.createElement("option"); o.value = i; o.textContent = hx(p.addr, 2) + " · " + hx(p.word, 8) + " · " + rvAsm(rvDec(p.word), p.addr); sel.appendChild(o); });
+    sel.value = rv.decIdx;
+    const dp = RV_PROG[rv.decIdx], dd = rvDec(dp.word), dk = rvKind(dd), dc = RV_CTL[dk];
+    let dh = '<table class="bbx-table"><tr><th>opcode</th><th>rd</th><th>funct3</th><th>rs1</th><th>rs2</th><th>funct7</th><th>immediate</th></tr><tr><td>' +
+      hexBB(dd.op, 2) + "h</td><td>x" + dd.rd + "</td><td>" + hexBB(dd.f3, 1) + "</td><td>x" + dd.rs1 + "</td><td>x" + dd.rs2 + "</td><td>" + hexBB(dd.f7, 2) + "h</td><td>" + (dd.imm === null ? "—" : dd.imm) + "</td></tr></table>";
+    dh += '<table class="bbx-table"><tr><th>RegWrite</th><th>ALUSrc</th><th>MemtoReg</th><th>MemRead</th><th>MemWrite</th><th>Branch</th><th>ALUOp</th></tr><tr><td>' +
+      dc.RegWrite + "</td><td>" + dc.ALUSrc + "</td><td>" + dc.MemtoReg + "</td><td>" + dc.MemRead + "</td><td>" + dc.MemWrite + "</td><td>" + dc.Branch + "</td><td>" + dc.ALUOp + "</td></tr></table>";
+    rvSec.querySelector("#bb-rv-decwrap").innerHTML = dh;
+    rvSec.querySelector("#bb-rv-verify").textContent = "Self-test at load: the encoder's nine words match hand-assembled constants, the run takes exactly 44 instructions and ends x5 = 55, x6 = 10, x7 = 10, mem[32] = 55, x9 = 55, with partial sums 1, 3, 6, …, 55, and a write aimed at x0 is discarded. All " + (RV_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  rvSec.querySelector("#bb-rv-stage").addEventListener("click", () => {
+    if (rv.idx >= RV_RUN.trace.length) return;
+    rv.stage++;
+    if (rv.stage > 4) { rv.stage = 0; rv.idx++; }
+    rvRender();
+  });
+  rvSec.querySelector("#bb-rv-instr").addEventListener("click", () => { if (rv.idx < RV_RUN.trace.length) { rv.idx++; rv.stage = 0; } rvRender(); });
+  rvSec.querySelector("#bb-rv-run").addEventListener("click", () => { rv.idx = RV_RUN.trace.length; rv.stage = 0; rvRender(); });
+  rvSec.querySelector("#bb-rv-reset").addEventListener("click", () => { rv.idx = 0; rv.stage = 0; rvRender(); });
+  rvSec.querySelector("#bb-rv-decsel").addEventListener("change", e => { rv.decIdx = +e.target.value; rvRender(); });
+  (function rvQuestion() {
+    rv.answered = false;
+    ["bb-rv-stage", "bb-rv-instr", "bb-rv-run"].forEach(id => { rvSec.querySelector("#" + id).disabled = true; });
+    const correct = "55 in both — the load reads back what the store wrote";
+    const opts = [correct, "45 in both — the loop stops one addition early", "55 in x5, but x9 keeps its old value", "110 in both — the sum counts each addend twice"];
+    rvSec.querySelector("#bb-rv-q").textContent = "Predict first: the program sums 1 + 2 + … + 10 into x5, stores x5 at byte 32, then loads byte 32 into x9. When the machine halts, what do x5 and x9 hold?";
+    optBtnsBB(rvSec.querySelector("#bb-rv-opts"), opts, i => {
+      rv.answered = true;
+      ["bb-rv-stage", "bb-rv-instr", "bb-rv-run"].forEach(id => { rvSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      sayBB(rvSec.querySelector("#bb-rv-fb"), right, right
+        ? "55 in both. The loop adds 1 through 10 (partial sums 1, 3, 6, …, 55), the sw writes 55 to byte 32, and the lw reads the same address, so x9 gets the stored value, not a stale one. Controls unlocked: step the stages and watch the store land in the Memory stage, one stage before the load's Write-back uses it."
+        : "55 in both: the partial sums run 1, 3, 6, …, 55, the store writes that 55 to byte 32, and the load reads byte 32 back, so x9 ends with the same 55. Controls unlocked anyway: run to the end and read the register chips.");
+      rvRender();
+    });
+  })();
+  rvRender();
+
+  /* ================================================================
+     2) FRAMEBUFFER — the card (Computer Architecture, chained
+     after the address-decoding lab).
+     ================================================================ */
+  const fb = { screen: new Uint8Array(FB_BYTES), writes: fbPattern("border"), idx: 0, pattern: "border",
+    h: 0, v: 0, playing: false, timer: null, answered: false, lastMsg: "" };
+  const fbSec = document.createElement("section");
+  fbSec.className = "card stage-card"; fbSec.id = "fbCard"; fbSec.style.marginTop = "16px";
+  fbSec.innerHTML =
+    "<h2>Memory-mapped framebuffer — a screen is a memory that glows</h2>" +
+    '<p class="what">The address-decoding lab mapped ROM, RAM and one LED port and left five of its eight slots empty. This lab spends one: the framebuffer\'s chip-select is CS = A15 · ¬A14 · ¬A13, slot 4, <b>0x8000–0x9FFF</b>. Inside it sit <b>64 × 32 pixels at one byte per pixel</b> — 2,048 bytes, so the chip-select covers four times more addresses than there is memory behind it, and writes to the top three quarters of the window are decoded, answered, and quietly dropped. The CPU draws by storing bytes; a VGA-style beam then reads the memory back, 80 clocks to a line and 40 lines to a frame, lighting each byte it passes. A peripheral is not a special instruction: it is an address range with something attached.</p>' +
+    '<div id="bb-fb-svg"></div>' +
+    '<div class="ctrl-label">A tiny program draws — its stores, in order</div>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bb-fb-pat-border">Border program</button><button type="button" class="btn" id="bb-fb-pat-cross">Cross program</button><button type="button" class="btn" id="bb-fb-pat-all">Fill program</button></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="bb-fb-stepw">Step one store ▸</button><button type="button" class="btn" id="bb-fb-runw">Run all stores ▸</button><button type="button" class="btn" id="bb-fb-clear">Clear the screen</button></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Or store one byte yourself</div>' +
+    '<div class="tool-controls"><label>Address (hex) <input type="text" id="bb-fb-addr" value="0x8400" spellcheck="false" autocomplete="off" style="width:100px" /></label><label>Data (hex) <input type="text" id="bb-fb-data" value="FF" spellcheck="false" autocomplete="off" style="width:60px" /></label><button type="button" class="btn" id="bb-fb-write">Store byte</button></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">The beam</div>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bb-fb-tick">Step one clock ▸</button><button type="button" class="btn" id="bb-fb-line">Step one line ▸</button><button type="button" class="btn primary" id="bb-fb-play">Play the beam ▸</button></div>' +
+    '<div class="seq-state" id="bb-fb-state" style="margin-top:6px"></div>' +
+    '<div class="ac-trace" id="bb-fb-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bb-fb-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bb-fb-q"></span><span id="bb-fb-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bb-fb-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-fblink="addr">The map this window sits in — address decoding →</button><button type="button" class="btn" data-fblink="watchdog">Another memory-mapped peripheral — the watchdog timer →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the window is an example of decoding wider than the device — the chip-select decodes all of A15–A13 but the framebuffer only wires A10–A0 to its memory, so offsets 0x800–0x1FFF select the device and address nothing inside it. Real framebuffers pack pixels (1, 4 or 8 bits) or store a byte or word per pixel exactly as here; the beam timing is VGA\'s shape scaled down — 640 × 480 at 25.175 MHz uses 800 × 525 totals; this card\'s 80 × 40 keeps the horizontal blanking at the same one clock in five while staying countable on one screen.</p>';
+  const adElBB = $BB("addrCard");
+  if (adElBB && adElBB.parentNode) adElBB.parentNode.insertBefore(fbSec, adElBB.nextSibling);
+  else { const av2 = $BB("sysArch"); if (av2) av2.appendChild(fbSec); }
+  fbSec.querySelector("[data-fblink='addr']").addEventListener("click", () => { if (!clickMenuKeyBB("addr-decode")) jumpBB("fbCard"); });
+  fbSec.querySelector("[data-fblink='watchdog']").addEventListener("click", () => { if (!clickMenuKeyBB("watchdog-timer")) jumpBB("fbCard"); });
+  function fbBusWrite(addr, data) {
+    const dev = fbDecode(addr);
+    if (dev === "FB") {
+      const p = fbPixelAt(addr);
+      if (p >= 0) { fb.screen[p] = data & 0xFF; return { dev, pixel: p }; }
+      return { dev, pixel: -1 };
+    }
+    return { dev, pixel: -1 };
+  }
+  function fbStopBeam() {
+    if (fb.timer) { clearInterval(fb.timer); fb.timer = null; }
+    fb.playing = false;
+    fbSec.querySelector("#bb-fb-play").textContent = "Play the beam ▸";
+  }
+  function fbRender() {
+    let s = '<svg class="bbx-screen" viewBox="0 0 640 320" role="img" aria-label="64 by 32 pixel framebuffer screen" style="background:#111827">';
+    for (let y = 0; y < FB_H; y++) for (let x = 0; x < FB_W; x++) {
+      const val = fb.screen[y * FB_W + x];
+      if (val) s += '<rect x="' + x * 10 + '" y="' + y * 10 + '" width="9" height="9" fill="' + (val >= 128 ? "#fbbf24" : "#92400e") + '"/>';
+    }
+    if (fb.h < FB_W && fb.v < FB_H) s += '<rect x="' + fb.h * 10 + '" y="' + fb.v * 10 + '" width="9" height="9" fill="none" stroke="#f87171" stroke-width="2"/>';
+    s += "</svg>";
+    fbSec.querySelector("#bb-fb-svg").innerHTML = s;
+    let lit = 0; for (let i = 0; i < FB_BYTES; i++) if (fb.screen[i]) lit++;
+    const visible = fb.h < FB_W && fb.v < FB_H;
+    const sync = (fb.h >= FB_HS0 && fb.h < FB_HS1) ? "hsync" : (fb.v >= FB_VS0 && fb.v < FB_VS1) ? "vsync" : "—";
+    const host = fbSec.querySelector("#bb-fb-state"); host.innerHTML = "";
+    const cells = [
+      [fb.idx + " / " + fb.writes.length, "stores stepped of the " + fb.pattern + " program", false],
+      [String(lit), "pixels lit right now", lit > 0],
+      ["h = " + fb.h + ", v = " + fb.v, "beam counters (80 × 40 per frame)", false],
+      [visible ? "reading pixel (" + fb.h + ", " + fb.v + ")" : "blanking — " + sync, "what the beam is doing", visible]
+    ];
+    cells.forEach(([v2, role, on]) => {
+      const dv = document.createElement("div"); dv.className = "seq-cell" + (on ? " one" : "");
+      dv.innerHTML = "<b>" + v2 + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(dv);
+    });
+    const tr = fbSec.querySelector("#bb-fb-trace");
+    tr.textContent = fb.lastMsg || "Loaded paused: the border program's stores are queued and the beam sits at (0, 0). Step the stores to draw, then step or play the beam and watch it read back exactly the bytes the stores wrote — the screen has no other input.";
+    fbSec.querySelector("#bb-fb-verify").textContent = "Self-test at load: all 65,536 addresses swept — the framebuffer is selected at exactly the 8,192 addresses of slot 4, exactly 2,048 of them back a pixel (one per pixel, no aliases), and one 3,200-clock frame reads every visible pixel exactly once with hsync low for 320 clocks and vsync for 240. All " + (FB_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  function fbStepWrite() {
+    if (fb.idx >= fb.writes.length) return;
+    const w = fb.writes[fb.idx];
+    const r = fbBusWrite(w.addr, w.data);
+    fb.idx++;
+    fb.lastMsg = "Store #" + fb.idx + ": byte " + hx(w.data, 2) + " → " + hx(w.addr, 4) + ". The decoder fires the framebuffer chip-select (slot 4), the offset " + hx(w.addr - FB_BASE, 4) + " lands inside the 2,048-byte memory, and pixel (" + w.x + ", " + w.y + ") is now " + (w.data ? "lit" : "dark") + ".";
+    fbRender();
+  }
+  function fbAdvanceBeam(n) {
+    for (let i = 0; i < n; i++) {
+      fb.h++; if (fb.h === FB_HTOT) { fb.h = 0; fb.v++; if (fb.v === FB_VTOT) fb.v = 0; }
+    }
+    const visible = fb.h < FB_W && fb.v < FB_H;
+    fb.lastMsg = visible
+      ? "Beam at (" + fb.h + ", " + fb.v + "): it reads the byte at " + hx(FB_BASE + fb.v * FB_W + fb.h, 4) + ", which is " + hx(fb.screen[fb.v * FB_W + fb.h], 2) + ", so this pixel is " + (fb.screen[fb.v * FB_W + fb.h] ? "lit as the beam passes" : "dark") + ". The beam does not consult the program — only the memory."
+      : "Beam in the blanking interval (h = " + fb.h + ", v = " + fb.v + "): no pixel is read, and the sync pulses live here — hsync is low for h = 68–75, vsync for v = 34–36. One frame is 80 × 40 = 3,200 clocks, of which only 2,048 read a pixel.";
+    fbRender();
+  }
+  fbSec.querySelector("#bb-fb-stepw").addEventListener("click", fbStepWrite);
+  fbSec.querySelector("#bb-fb-runw").addEventListener("click", () => { while (fb.idx < fb.writes.length) { const w = fb.writes[fb.idx]; fbBusWrite(w.addr, w.data); fb.idx++; } fb.lastMsg = "All " + fb.writes.length + " stores of the " + fb.pattern + " program ran. Every one was decoded to slot 4 and landed in the framebuffer memory; the beam will now read this pattern out, unchanged, frame after frame."; fbRender(); });
+  fbSec.querySelector("#bb-fb-clear").addEventListener("click", () => { fb.screen = new Uint8Array(FB_BYTES); fb.idx = 0; fb.lastMsg = "Screen cleared: every framebuffer byte is 0x00. The program's stores are queued again from the top."; fbRender(); });
+  ["border", "cross", "all"].forEach(name => {
+    fbSec.querySelector("#bb-fb-pat-" + name).addEventListener("click", () => {
+      fb.pattern = name; fb.writes = fbPattern(name); fb.idx = 0; fb.screen = new Uint8Array(FB_BYTES);
+      fb.lastMsg = "The " + name + " program is queued: " + fb.writes.length + " stores, every one addressed into the framebuffer window. The screen is cleared; step or run the stores to draw.";
+      fbRender();
+    });
+  });
+  fbSec.querySelector("#bb-fb-write").addEventListener("click", () => {
+    const aRaw = fbSec.querySelector("#bb-fb-addr").value.trim().replace(/^0x/i, "");
+    const dRaw = fbSec.querySelector("#bb-fb-data").value.trim().replace(/^0x/i, "");
+    const a = parseInt(aRaw, 16), d = parseInt(dRaw, 16);
+    if (isNaN(a) || a < 0 || a > 0xFFFF || isNaN(d) || d < 0 || d > 0xFF) { fb.lastMsg = "That is not a 16-bit address and an 8-bit byte in hex — try address 0x8400, data FF."; fbRender(); return; }
+    const r = fbBusWrite(a, d);
+    if (r.pixel >= 0) fb.lastMsg = "Stored " + hx(d, 2) + " at " + hx(a, 4) + ": slot 4 selects the framebuffer and offset " + hx(a - FB_BASE, 4) + " is pixel (" + (r.pixel % FB_W) + ", " + Math.floor(r.pixel / FB_W) + ") — now " + (d ? "lit" : "dark") + ".";
+    else if (r.dev === "FB") fb.lastMsg = "Stored " + hx(d, 2) + " at " + hx(a, 4) + ": the framebuffer chip-select fired (slot 4), but offset " + hx(a - FB_BASE, 4) + " is past the 2,048-byte memory — decoded, answered, and dropped. No pixel changed.";
+    else if (r.dev) fb.lastMsg = "Stored " + hx(d, 2) + " at " + hx(a, 4) + ": the decoder selects " + r.dev + ", not the framebuffer — the byte went to " + r.dev + "'s world and the screen is unchanged.";
+    else fb.lastMsg = "Stored " + hx(d, 2) + " at " + hx(a, 4) + ": slot " + ((a >> 13) & 7) + " is unmapped — no chip-select fires, the byte goes nowhere, and the screen is unchanged.";
+    fbRender();
+  });
+  fbSec.querySelector("#bb-fb-tick").addEventListener("click", () => fbAdvanceBeam(1));
+  fbSec.querySelector("#bb-fb-line").addEventListener("click", () => fbAdvanceBeam(FB_HTOT));
+  fbSec.querySelector("#bb-fb-play").addEventListener("click", () => {
+    if (fb.playing) { fbStopBeam(); fbRender(); return; }
+    fb.playing = true;
+    fbSec.querySelector("#bb-fb-play").textContent = "Pause the beam ❚❚";
+    fb.timer = setInterval(() => fbAdvanceBeam(16), 50);
+  });
+  (function fbQuestion() {
+    fb.answered = false;
+    ["bb-fb-stepw", "bb-fb-runw", "bb-fb-write", "bb-fb-tick", "bb-fb-line", "bb-fb-play"].forEach(id => { fbSec.querySelector("#" + id).disabled = true; });
+    const correct = "Exactly one — only the 0x8400 store backs a pixel";
+    const opts = [correct, "Two — both stores into the framebuffer slot light a pixel", "Three — every store lands somewhere", "None — 0x8400 is already past the framebuffer's memory"];
+    fbSec.querySelector("#bb-fb-q").textContent = "Predict first: a program stores 0xFF at 0x8400, then at 0x9000, then at 0x7FFF. How many pixels light?";
+    optBtnsBB(fbSec.querySelector("#bb-fb-opts"), opts, i => {
+      fb.answered = true;
+      ["bb-fb-stepw", "bb-fb-runw", "bb-fb-write", "bb-fb-tick", "bb-fb-line", "bb-fb-play"].forEach(id => { fbSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      sayBB(fbSec.querySelector("#bb-fb-fb"), right, right
+        ? "Exactly one. 0x8400 is slot 4 with offset 0x400 = 1,024, inside the 2,048-byte memory: pixel (0, 16) lights. 0x9000 is also slot 4, but its offset 0x1000 = 4,096 is past the memory — decoded and dropped. 0x7FFF is slot 3, unmapped: nothing answers at all. Controls unlocked: try all three stores yourself in the box above."
+        : "Exactly one: 0x8400 (offset 1,024, inside the memory) lights pixel (0, 16). 0x9000 is in the same slot but at offset 4,096, past the 2,048 bytes — the chip-select fires and there is nothing behind it. 0x7FFF selects no device at all. Controls unlocked anyway: make the three stores and watch the verdicts.");
+      fbRender();
+    });
+  })();
+  fbRender();
+
+  /* ================================================================
+     3) PRIORITY INVERSION — the card (Operating Systems, chained
+     after the test-and-set lab).
+     ================================================================ */
+  const pi = { inherit: false, tick: 0, answered: false };
+  const PI_SIMS = { off: piSim(false), on: piSim(true) };
+  const piSec = document.createElement("section");
+  piSec.className = "card stage-card"; piSec.id = "piCard"; piSec.style.marginTop = "16px";
+  piSec.innerHTML =
+    "<h2>Priority inversion — the medium task that outranks the high one</h2>" +
+    '<p class="what">Three tasks share one lock. <b>L</b> (priority 1, the lowest) starts at t = 0 and takes the lock at t = 1; it needs 4 ticks inside the critical section. <b>H</b> (priority 3, the highest) arrives at t = 3, runs one tick, and at t = 4 asks for the lock — and blocks. <b>M</b> (priority 2) arrives at t = 5 with 10 ticks of work and no interest in the lock. The scheduler is doing its job — highest priority first — yet M outranks L, so L cannot finish the section H is waiting on: the highest-priority task in the system waits behind a task it outranks, for as long as medium tasks keep arriving. That is <b>priority inversion</b>, the fault that kept resetting the Mars Pathfinder in 1997. Run both schedules: with <b>priority inheritance</b>, L borrows H\'s priority for exactly as long as H waits on its lock, and the inversion is bounded by the critical section alone. Every wait time on this card is measured by the simulator, not asserted.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bb-pi-mode">Priority inheritance: OFF</button><button type="button" class="btn primary" id="bb-pi-step">Step one tick ▸</button><button type="button" class="btn" id="bb-pi-run">Run to the end ▸</button><button type="button" class="btn" id="bb-pi-reset">Reset</button></div>' +
+    '<div id="bb-pi-gantts"></div>' +
+    '<div class="seq-state" id="bb-pi-state" style="margin-top:6px"></div>' +
+    '<div class="bbx-chips" id="bb-pi-tasks"></div>' +
+    '<div class="ac-trace" id="bb-pi-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bb-pi-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bb-pi-q"></span><span id="bb-pi-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bb-pi-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" data-pilink="tas">The lock H waits on — test-and-set →</button><button type="button" class="btn" data-pilink="sched">The scheduler making these choices — CPU scheduling →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: without inheritance, a high-priority task\'s blocking time is unbounded — any number of medium tasks can arrive and extend it, which is why the Pathfinder\'s watchdog kept firing: the low-priority data task held the bus lock, the medium communications task ran, and the high-priority bus task starved past its deadline. With inheritance, blocking is bounded by the longest critical section among lower-priority tasks sharing the lock (here, L\'s remaining 2 ticks when H blocks), because the holder temporarily runs at the blocked task\'s priority. Inheritance does not prevent blocking — H still waits for the section — it prevents the wait from being extended by unrelated work. The fix flown to Pathfinder was to create the mutex with inheritance enabled.</p>';
+  const tasElBB = $BB("tasCard");
+  if (tasElBB && tasElBB.parentNode) tasElBB.parentNode.insertBefore(piSec, tasElBB.nextSibling);
+  else { const ov = $BB("sysOs"); if (ov) ov.appendChild(piSec); }
+  piSec.querySelector("[data-pilink='tas']").addEventListener("click", () => { if (!clickMenuKeyBB("test-and-set")) jumpBB("piCard"); });
+  piSec.querySelector("[data-pilink='sched']").addEventListener("click", () => { const el = $BB("sys-sched"); if (el) jumpBB("sys-sched"); });
+  function piGanttHTML(sim, label, active) {
+    let s = '<div class="bbx-gantt"><span class="bbx-glab">' + label + "</span>";
+    sim.gantt.forEach((g, i) => {
+      const cls = "bbx-gcell" + (g === "L" ? " tL" : g === "M" ? " tM" : g === "H" ? " tH" : "") +
+        (active && i < pi.tick ? " past" : "") + (active && i === pi.tick - 1 ? " now" : "");
+      s += '<span class="' + cls + '" title="t = ' + i + '">' + g + "</span>";
+    });
+    return s + "</div>";
+  }
+  function piRender() {
+    const sim = pi.inherit ? PI_SIMS.on : PI_SIMS.off;
+    const other = pi.inherit ? PI_SIMS.off : PI_SIMS.on;
+    piSec.querySelector("#bb-pi-mode").textContent = "Priority inheritance: " + (pi.inherit ? "ON" : "OFF");
+    piSec.querySelector("#bb-pi-gantts").innerHTML =
+      piGanttHTML(PI_SIMS.off, "inheritance OFF", !pi.inherit) + piGanttHTML(PI_SIMS.on, "inheritance ON", pi.inherit);
+    const upto = Math.min(pi.tick, sim.makespan);
+    const host = piSec.querySelector("#bb-pi-state"); host.innerHTML = "";
+    const cells = [
+      [String(upto) + " / " + sim.makespan, "ticks stepped (this schedule)", upto > 0],
+      [String(sim.hWait), "ticks H waits for the lock, whole schedule (measured)", false],
+      [String(sim.invTicks), "of those, ticks M ran while H waited — the inversion", sim.invTicks > 0],
+      [String(sim.csTicks), "ticks L ran its critical section while H waited — unavoidable", false],
+      ["t = " + sim.hFinish, "when H finishes (other schedule: t = " + other.hFinish + ")", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const dv = document.createElement("div"); dv.className = "seq-cell" + (on ? " one" : "");
+      dv.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(dv);
+    });
+    const f = pi.tick > 0 ? sim.frames[Math.min(pi.tick, sim.makespan) - 1] : null;
+    let th = '<span class="ry-role">at the current tick:</span>';
+    ["L", "M", "H"].forEach(n => {
+      if (!f) { th += '<span class="bbx-chip dim">' + n + " — not started</span>"; return; }
+      const st = f.state[n] === "future" ? "not arrived" : f.state[n], eff = f.eff[n];
+      const base = { L: 1, M: 2, H: 3 }[n];
+      th += '<span class="bbx-chip' + (f.ran === n ? " hot" : "") + '">' + n + " · " + st + " · priority " + eff + (eff !== base ? " (borrowed from H)" : "") + "</span>";
+    });
+    th += '<span class="bbx-chip">lock: ' + (f && f.holder ? "held by " + f.holder : "free") + "</span>";
+    piSec.querySelector("#bb-pi-tasks").innerHTML = th;
+    const tr = piSec.querySelector("#bb-pi-trace");
+    if (pi.tick === 0) tr.textContent = "Loaded paused. Step the " + (pi.inherit ? "inheritance" : "no-inheritance") + " schedule tick by tick: watch who holds the lock, who is blocked, and — after t = 5 — who the scheduler picks while H waits.";
+    else {
+      const fr = sim.frames[pi.tick - 1];
+      let msg = "t = " + fr.t + ": " + (fr.ran ? fr.ran + " runs" : "nobody runs") + ".";
+      if (fr.events.length) msg += " " + fr.events.join("; ") + ".";
+      if (pi.inherit && fr.holder === "L" && fr.eff.L === 3) msg += " L is running at priority 3 — H's priority, borrowed for exactly as long as H is blocked on L's lock.";
+      if (!pi.inherit && fr.ran === "M" && fr.state.H === "blocked") msg += " M is running while H — two priorities above it — sits blocked: this tick is pure inversion, and it repeats until M is done.";
+      if (pi.tick >= sim.makespan) msg += " Schedule complete: H waited " + sim.hWait + " ticks (" + sim.csTicks + " of critical section, " + sim.invTicks + " of inversion) and finished at t = " + sim.hFinish + "; all three tasks are done by t = " + sim.makespan + " in both schedules — inheritance moves the wait, it does not remove work.";
+      tr.textContent = msg;
+    }
+    piSec.querySelector("#bb-pi-verify").textContent = "Self-test at load: the shipped engine produced both schedules and measured them — H waits 12 ticks without inheritance (2 critical-section + 10 inversion) and 2 with; H finishes at t = 19 vs t = 9; both schedules take 22 ticks with run totals L 8, M 10, H 4. All " + (PI_V.pass ? "checks pass" : "CHECKS FAILED") + ".";
+  }
+  piSec.querySelector("#bb-pi-mode").addEventListener("click", () => { pi.inherit = !pi.inherit; pi.tick = 0; piRender(); });
+  piSec.querySelector("#bb-pi-step").addEventListener("click", () => { const sim = pi.inherit ? PI_SIMS.on : PI_SIMS.off; if (pi.tick < sim.makespan) pi.tick++; piRender(); });
+  piSec.querySelector("#bb-pi-run").addEventListener("click", () => { const sim = pi.inherit ? PI_SIMS.on : PI_SIMS.off; pi.tick = sim.makespan; piRender(); });
+  piSec.querySelector("#bb-pi-reset").addEventListener("click", () => { pi.tick = 0; piRender(); });
+  (function piQuestion() {
+    pi.answered = false;
+    ["bb-pi-step", "bb-pi-run"].forEach(id => { piSec.querySelector("#" + id).disabled = true; });
+    const correct = "12 ticks — 2 of critical section and 10 of M";
+    const opts = ["2 ticks — just the rest of L's critical section", correct, "10 ticks — exactly M's whole run", "22 ticks — H effectively goes last"];
+    piSec.querySelector("#bb-pi-q").textContent = "Predict first: H blocks on the lock at t = 4. M arrives at t = 5 with 10 ticks of work and never touches the lock. With priority inheritance OFF, how long does H wait before it holds the lock?";
+    optBtnsBB(piSec.querySelector("#bb-pi-opts"), opts, i => {
+      pi.answered = true;
+      ["bb-pi-step", "bb-pi-run"].forEach(id => { piSec.querySelector("#" + id).disabled = false; });
+      const right = opts[i] === correct;
+      sayBB(piSec.querySelector("#bb-pi-fb"), right, right
+        ? "12 ticks. Two of them are honest blocking: L has 2 ticks of critical section left and no scheduler can hand H a lock L is still using. The other 10 are the pathology — M outranks L, so M runs its whole 10 ticks while the highest-priority task in the system waits on a task it outranks. Controls unlocked: step the OFF schedule and count the M cells between H's block and its start."
+        : "12 ticks: 2 while L finishes its critical section (unavoidable — the lock is genuinely busy) plus all 10 of M's ticks, because M outranks the lock holder L and the scheduler quite correctly picks M, while H waits. Controls unlocked anyway: step the OFF schedule and count.");
+      piRender();
+    });
+  })();
+  piRender();
+
+  /* ---------------- MENU REGISTRATION + COUNT REBUILD ---------------- */
+  function addMenuItemBB(groupName, afterKey, spec) {
+    const list = $BB("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BB("menuPanel"); if (p) p.hidden = true; const mb = $BB("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBB("Computer Architecture", "sys-datapath", {
+    key: "riscv-datapath", label: "RISC-V on the datapath — real instruction words, decoded live",
+    hint: "Feed the single-cycle datapath real 32-bit RV32I words: decode addi, add, lw, sw and beq into fields and control signals, then run a nine-word program that sums 1 to 10 into memory",
+    search: "riscv rv32i datapath instruction decode opcode funct3 funct7 immediate addi add sub lw sw beq control signals regwrite alusrc memtoreg sign extension patterson hennessy simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBB("riscvCard"); }
+  });
+  addMenuItemBB("Computer Architecture", "addr-decode", {
+    key: "framebuffer", label: "Memory-mapped framebuffer — a screen is a memory that glows",
+    hint: "A 64 by 32 pixel screen decoded into the address map at 0x8000: the CPU draws by storing bytes, a VGA-style beam reads them back — and a third of the stores a program can make land in the decoded-but-unbacked part of the window",
+    search: "framebuffer memory mapped io video ram vga beam raster hsync vsync blanking pixel display address decoding chip select window peripheral simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBB("fbCard"); }
+  });
+  addMenuItemBB("Operating Systems", "test-and-set", {
+    key: "priority-inversion", label: "Priority inversion — the medium task that outranks the high one",
+    hint: "The high-priority task blocks on the low task's lock and the medium task, owing nothing to anyone, runs first: measure the wait with and without priority inheritance, the Mars Pathfinder fault as a schedule you can step",
+    search: "priority inversion inheritance mutex lock blocking mars pathfinder real time scheduling bounded blocking critical section high medium low priority operating systems simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpBB("piCard"); }
+  });
+  (function rebuildCountsBB() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBB = { total, counts };
+  })();
+})();
+</script>
