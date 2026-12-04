@@ -39650,3 +39650,812 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   })();
 })();
 </script>
+
+<style>
+/* ===== Round BC — RISC-V assembler, pipelined RISC-V, FSK ===== */
+.bcx-src{width:100%;min-height:196px;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.5;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:8px;box-sizing:border-box}
+.bcx-errs{margin:8px 0;font-size:13px}
+.bcx-errs li{color:var(--red)}
+.bcx-pipewrap{overflow-x:auto;margin:10px 0}
+.bcx-pipe{border-collapse:collapse;font-size:10.5px}
+.bcx-pipe td,.bcx-pipe th{border:1px solid var(--border);padding:1px 3px;text-align:center;font-family:ui-monospace,Menlo,monospace;min-width:15px}
+.bcx-pipe td.pX{box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.bcx-pipe td.pW{font-weight:700}
+.bcx-pipe tr.bcx-flushrow{opacity:.45}
+.bcx-pipe td.bcx-rowlab{text-align:left;white-space:nowrap;min-width:170px;font-size:11px}
+.bcx-canvas{width:100%;height:auto;display:block}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND BC — three new labs:
+   1) riscv-asm — "RISC-V assembler — two passes, real words"
+      (Computer Architecture, card after riscvCard, menu after
+      riscv-datapath). A two-pass assembler for the datapath lab's
+      RV32I subset (addi, add, sub, lw, sw, beq): pass 1 builds the
+      symbol table, pass 2 emits the words, and every error names
+      its line. The default source is the datapath lab's sum 1..10
+      program written as a student would write it, and it assembles
+      to exactly the nine hand-assembled words that lab runs
+      (0x00000293 … 0x02002483) — verified at load, together with
+      the run (44 instructions, x5 = 55, mem[32] = 55, x9 = 55)
+      and five error cases (undefined label, duplicate label,
+      immediate range, bad register, unknown mnemonic), each on
+      its own line number. Assembled words can be sent to the
+      pipeline lab below.
+   2) riscv-pipe — "RISC-V in a pipeline — five stages, three
+      hazards" (Computer Architecture, card after the assembler,
+      menu after riscv-asm). The same sum program in a 5-stage
+      pipeline (IF/ID/EX/MEM/WB): register file written in WB's
+      first half and read in ID's second, branches resolved in EX
+      with the two fall-through fetches flushed, store data
+      gathered in EX (the conservative textbook choice, stated on
+      the card). Hand-traced totals, which the shipped simulator
+      must reproduce: with forwarding, 68 cycles = 44 retired +
+      4 fill + 20 flushed (10 taken branches x 2) + 0 stalls —
+      every dependency in the loop is covered by a forwarding
+      path, so the branch flush is the only loss. Without
+      forwarding, 89 cycles: 21 dependency stalls on top
+      (1 waiting on I2's x6 before the first loop pass, then
+      2 per pass where add waits on the addi just ahead of it).
+      A hazard microscope runs two-instruction snippets: lw then
+      a dependent addi stalls 1 cycle with forwarding and 2
+      without (the load-use case forwarding cannot fix), and an
+      addi pair stalls 0 with forwarding, 2 without. The retired
+      stream is checked instruction-for-instruction against the
+      functional executor, and the final state matches the
+      single-cycle lab: x5 = 55, x6 = 10, x7 = 10, mem[32] = 55,
+      x9 = 55, in 44 retired instructions against the single-
+      cycle machine's 44 cycles.
+   3) fsk-lab — "FSK — two tones, counted crossings" (Boards,
+      Modulation & Projects; card appended to the modulation
+      studio, menu after nec-lab). Binary FSK built the way the
+      waveform-generator lab builds signals: a counter's worth of
+      samples per bit, phase-continuous, bit 0 = one full cycle
+      per bit period, bit 1 = two. The receiver is a counter too:
+      it counts zero crossings per bit window and calls 4 a 1 and
+      2 a 0. The sample phase starts a half-step off the zeros
+      (pi/16), so no sample ever lands exactly on a crossing and
+      the counts are exact: at zero noise every pattern tried is
+      recovered bit-for-bit. Seeded noise (a fixed LCG, so the
+      display and the self-test see the same signal) is added to
+      the samples before counting; as its level rises the counts
+      wobble off 2 and 4 and bits flip. Verified at load: clean
+      recovery on four patterns, exact crossing counts, and a
+      stated number of errors at the top noise setting.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBC() {
+  const $BC = id => document.getElementById(id);
+  function jumpBC(id) { const el = id && $BC(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBC(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBC(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBC(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hexBC = (v, w) => (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+  const hx = (v, w) => "0x" + hexBC(v, w);
+
+  /* ================================================================
+     The RV32I subset model — fresh copies of the datapath lab's
+     encoders, decoder and executor (each round on this site is
+     self-contained), so the assembler and the pipeline speak
+     exactly the encodings the single-cycle lab runs.
+     ================================================================ */
+  const BC_OPC = { OPI: 0x13, OP: 0x33, LD: 0x03, ST: 0x23, BR: 0x63 };
+  function bcEncI(imm, rs1, f3, rd, op) { return (((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function bcEncR(f7, rs2, rs1, f3, rd, op) { return ((f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function bcEncS(imm, rs2, rs1, f3, op) { return ((((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | op) >>> 0; }
+  function bcEncB(imm, rs2, rs1, f3, op) {
+    return ((((imm >> 12) & 1) << 31) | (((imm >> 5) & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (((imm >> 1) & 0xF) << 8) | (((imm >> 11) & 1) << 7) | op) >>> 0;
+  }
+  function bcDec(w) {
+    const op = w & 0x7F, rd = (w >> 7) & 0x1F, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 0x1F, rs2 = (w >> 20) & 0x1F, f7 = (w >>> 25) & 0x7F;
+    let imm = null;
+    if (op === BC_OPC.OPI || op === BC_OPC.LD) { imm = (w >> 20) & 0xFFF; if (imm & 0x800) imm -= 0x1000; }
+    else if (op === BC_OPC.ST) { imm = (((w >>> 25) & 0x7F) << 5) | ((w >> 7) & 0x1F); if (imm & 0x800) imm -= 0x1000; }
+    else if (op === BC_OPC.BR) { imm = (((w >>> 31) & 1) << 12) | (((w >>> 7) & 1) << 11) | (((w >>> 25) & 0x3F) << 5) | (((w >>> 8) & 0xF) << 1); if (imm & 0x1000) imm -= 0x2000; }
+    return { op, rd, f3, rs1, rs2, f7, imm };
+  }
+  function bcKind(d) {
+    if (d.op === BC_OPC.OP) return "rtype";
+    if (d.op === BC_OPC.OPI) return "itype";
+    if (d.op === BC_OPC.LD) return "load";
+    if (d.op === BC_OPC.ST) return "store";
+    if (d.op === BC_OPC.BR) return "branch";
+    return "unknown";
+  }
+  function bcAsmText(d) {
+    const r = n => "x" + n;
+    switch (bcKind(d)) {
+      case "rtype": return (d.f7 === 0x20 ? "sub " : "add ") + r(d.rd) + ", " + r(d.rs1) + ", " + r(d.rs2);
+      case "itype": return "addi " + r(d.rd) + ", " + r(d.rs1) + ", " + d.imm;
+      case "load": return "lw " + r(d.rd) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "store": return "sw " + r(d.rs2) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "branch": return "beq " + r(d.rs1) + ", " + r(d.rs2) + ", " + (d.imm >= 0 ? "+" : "") + d.imm;
+      default: return "??";
+    }
+  }
+  function bcRunWords(words, cap) {
+    const byAddr = {}; words.forEach((w, i) => byAddr[i * 4] = w);
+    const regs = new Array(32).fill(0), mem = {};
+    let pc = 0, steps = 0; const trace = [];
+    while (byAddr[pc] !== undefined && steps < (cap || 1000)) {
+      const w = byAddr[pc], d = bcDec(w), kind = bcKind(d);
+      const aVal = regs[d.rs1];
+      const bVal = (kind === "rtype" || kind === "branch") ? regs[d.rs2] : d.imm;
+      let alu, zero = false;
+      if (kind === "rtype") alu = d.f7 === 0x20 ? aVal - bVal : aVal + bVal;
+      else if (kind === "branch") { alu = aVal - bVal; zero = alu === 0; }
+      else alu = aVal + bVal;
+      alu = alu | 0;
+      let memAddr = null, memVal = null, wbReg = null, wbVal = null;
+      if (kind === "load") { memAddr = alu; memVal = mem[alu] || 0; wbReg = d.rd; wbVal = memVal; }
+      else if (kind === "store") { memAddr = alu; memVal = regs[d.rs2]; mem[alu] = memVal; }
+      else if (kind === "rtype" || kind === "itype") { wbReg = d.rd; wbVal = alu; }
+      if (wbReg !== null && wbReg !== 0) regs[wbReg] = wbVal;
+      regs[0] = 0;
+      const taken = kind === "branch" && zero;
+      const next = taken ? pc + d.imm : pc + 4;
+      trace.push({ pc, word: w, asm: bcAsmText(d), d, kind, aVal, bVal, alu, zero, memAddr, memVal, wbReg, wbVal, taken, next });
+      pc = next; steps++;
+    }
+    return { regs, mem, steps, trace, halted: byAddr[pc] === undefined };
+  }
+  const BC_KNOWN = [0x00000293, 0x00000313, 0x00A00393, 0x00130313, 0x006282B3, 0x00730463, 0xFE000AE3, 0x02502023, 0x02002483];
+  const BC_SUM_WORDS = BC_KNOWN.slice();
+
+  /* ================================================================
+     1) THE ASSEMBLER — pass 1 collects labels and addresses,
+     pass 2 encodes. Errors carry their source line. Subset and
+     field ranges are the datapath's: addi/lw/sw immediates are
+     12-bit signed, branch offsets are even and 13-bit signed.
+     ================================================================ */
+  function bcParseReg(tok) { const m = /^x(\d+)$/.exec(tok || ""); if (!m) return null; const n = +m[1]; return n <= 31 ? n : null; }
+  function bcParseImm(tok) {
+    if (/^-?0x[0-9a-fA-F]+$/.test(tok || "")) return parseInt(tok, 16);
+    if (/^-?\d+$/.test(tok || "")) return parseInt(tok, 10);
+    return null;
+  }
+  function bcAssemble(src) {
+    const errors = [], symbols = {}, listing = [], words = [];
+    const parsed = src.split("\n").map((raw, i) => {
+      let text = raw.replace(/#.*$/, "").trim();
+      let label = null;
+      const lm = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(text);
+      if (lm) { label = lm[1]; text = lm[2].trim(); }
+      return { lineNo: i + 1, raw, label, text, addr: null };
+    });
+    let addr = 0;
+    parsed.forEach(p => {
+      if (p.label) {
+        if (symbols[p.label] !== undefined) errors.push({ line: p.lineNo, msg: "duplicate label '" + p.label + "' — pass 1 already placed it at " + hx(symbols[p.label], 2) });
+        else symbols[p.label] = addr;
+      }
+      if (p.text) { p.addr = addr; addr += 4; }
+    });
+    parsed.forEach(p => {
+      if (!p.text) return;
+      const toks = p.text.replace(/,/g, " ").split(/\s+/).filter(Boolean);
+      const mn = (toks[0] || "").toLowerCase(), ops = toks.slice(1);
+      const err = msg => errors.push({ line: p.lineNo, msg });
+      let word = null;
+      if (mn === "addi" || mn === "lw") {
+        if (mn === "addi") {
+          if (ops.length !== 3) err("addi wants three operands: addi rd, rs1, immediate");
+          else {
+            const rd = bcParseReg(ops[0]), rs1 = bcParseReg(ops[1]), imm = bcParseImm(ops[2]);
+            if (rd === null) err("bad register '" + ops[0] + "' — registers are x0 to x31");
+            else if (rs1 === null) err("bad register '" + ops[1] + "' — registers are x0 to x31");
+            else if (imm === null) err("bad immediate '" + ops[2] + "' — use decimal or 0x hex");
+            else if (imm < -2048 || imm > 2047) err("immediate " + imm + " does not fit the 12-bit signed field (-2048..2047)");
+            else word = bcEncI(imm, rs1, 0, rd, BC_OPC.OPI);
+          }
+        } else {
+          const m = /^(-?0x[0-9a-fA-F]+|-?\d+)\((x\d+)\)$/.exec(ops[1] || "");
+          const rd = bcParseReg(ops[0]);
+          if (ops.length !== 2 || !m) err("lw wants: lw rd, offset(rs1) — the offset and base register in that form");
+          else {
+            const imm = bcParseImm(m[1]), rs1 = bcParseReg(m[2]);
+            if (rd === null) err("bad register '" + ops[0] + "' — registers are x0 to x31");
+            else if (rs1 === null) err("bad register '" + m[2] + "' — registers are x0 to x31");
+            else if (imm < -2048 || imm > 2047) err("offset " + imm + " does not fit the 12-bit signed field (-2048..2047)");
+            else word = bcEncI(imm, rs1, 2, rd, BC_OPC.LD);
+          }
+        }
+      } else if (mn === "add" || mn === "sub") {
+        if (ops.length !== 3) err(mn + " wants three operands: " + mn + " rd, rs1, rs2");
+        else {
+          const rd = bcParseReg(ops[0]), rs1 = bcParseReg(ops[1]), rs2 = bcParseReg(ops[2]);
+          if (rd === null || rs1 === null || rs2 === null) err("bad register in '" + p.text + "' — registers are x0 to x31");
+          else word = bcEncR(mn === "sub" ? 0x20 : 0x00, rs2, rs1, 0, rd, BC_OPC.OP);
+        }
+      } else if (mn === "sw") {
+        const m = /^(-?0x[0-9a-fA-F]+|-?\d+)\((x\d+)\)$/.exec(ops[1] || "");
+        const rs2 = bcParseReg(ops[0]);
+        if (ops.length !== 2 || !m) err("sw wants: sw rs2, offset(rs1) — the stored register first, then offset(base)");
+        else {
+          const imm = bcParseImm(m[1]), rs1 = bcParseReg(m[2]);
+          if (rs2 === null) err("bad register '" + ops[0] + "' — registers are x0 to x31");
+          else if (rs1 === null) err("bad register '" + m[2] + "' — registers are x0 to x31");
+          else if (imm < -2048 || imm > 2047) err("offset " + imm + " does not fit the 12-bit signed field (-2048..2047)");
+          else word = bcEncS(imm, rs2, rs1, 2, BC_OPC.ST);
+        }
+      } else if (mn === "beq") {
+        if (ops.length !== 3) err("beq wants three operands: beq rs1, rs2, label");
+        else {
+          const rs1 = bcParseReg(ops[0]), rs2 = bcParseReg(ops[1]);
+          let off = null;
+          if (rs1 === null || rs2 === null) err("bad register in '" + p.text + "' — registers are x0 to x31");
+          else if (symbols[ops[2]] !== undefined) off = symbols[ops[2]] - p.addr;
+          else if (bcParseImm(ops[2]) !== null) off = bcParseImm(ops[2]);
+          else err("undefined label '" + ops[2] + "' — pass 1 found no such label");
+          if (off !== null) {
+            if (off % 2 !== 0) err("branch offset " + off + " is odd — the B-format stores the offset with its low bit implicit, so targets are always even");
+            else if (off < -4096 || off > 4094) err("branch offset " + off + " does not fit the 13-bit signed field (-4096..4094)");
+            else word = bcEncB(off, rs2, rs1, 0, BC_OPC.BR);
+          }
+        }
+      } else {
+        err("unknown mnemonic '" + toks[0] + "' — this assembler knows the datapath lab's subset: addi, add, sub, lw, sw, beq");
+      }
+      if (word !== null) { words.push(word); listing.push({ line: p.lineNo, addr: p.addr, word, text: p.text, asm: bcAsmText(bcDec(word)) }); }
+    });
+    return { words, listing, symbols, errors, size: addr };
+  }
+  const BC_SRC_DEFAULT = [
+    "# Sum 1..10 — the datapath lab's program, as source.",
+    "        addi x5, x0, 0      # sum = 0",
+    "        addi x6, x0, 0      # i = 0",
+    "        addi x7, x0, 10     # n = 10",
+    "loop:   addi x6, x6, 1      # i = i + 1",
+    "        add  x5, x5, x6     # sum = sum + i",
+    "        beq  x6, x7, done   # i == n: leave the loop",
+    "        beq  x0, x0, loop   # else go round again",
+    "done:   sw   x5, 32(x0)     # store the total at byte 32",
+    "        lw   x9, 32(x0)     # and load it back into x9"
+  ].join("\n");
+  function bcAsmVerify() {
+    const a = bcAssemble(BC_SRC_DEFAULT);
+    const wordsOk = a.errors.length === 0 && JSON.stringify(a.words) === JSON.stringify(BC_KNOWN);
+    const symOk = a.symbols.loop === 0x0C && a.symbols.done === 0x1C && a.size === 0x24;
+    const run = bcRunWords(a.words);
+    const runOk = run.halted && run.steps === 44 && run.regs[5] === 55 && run.regs[6] === 10 && run.regs[7] === 10 && run.regs[9] === 55 && run.mem[32] === 55;
+    const undefOk = (() => { const e = bcAssemble("beq x0, x0, nowhere\n"); return e.errors.length === 1 && e.errors[0].line === 1 && /undefined label/.test(e.errors[0].msg); })();
+    const dupOk = (() => { const e = bcAssemble("top: addi x5, x0, 1\ntop: addi x6, x0, 2\n"); return e.errors.some(x => x.line === 2 && /duplicate label/.test(x.msg)); })();
+    const rngOk = (() => { const e = bcAssemble("addi x5, x0, 5000\n"); return e.errors.some(x => /12-bit/.test(x.msg)); })();
+    const regOk = (() => { const e = bcAssemble("addi x32, x0, 1\n"); return e.errors.some(x => /bad register/.test(x.msg)); })();
+    const unkOk = (() => { const e = bcAssemble("mul x5, x6, x7\n"); return e.errors.some(x => /unknown mnemonic/.test(x.msg)); })();
+    const src2 = "addi x5, x0, 3\ntop: addi x5, x5, -1\nbeq x5, x0, out\nbeq x0, x0, top\nout: sw x5, 8(x0)\n";
+    const a2 = bcAssemble(src2), r2 = bcRunWords(a2.words);
+    const prog2Ok = a2.errors.length === 0 && a2.symbols.top === 4 && a2.symbols.out === 16 && r2.halted && r2.steps === 10 && r2.regs[5] === 0 && r2.mem[8] === 0;
+    return { wordsOk, symOk, runOk, undefOk, dupOk, rngOk, regOk, unkOk, prog2Ok,
+      pass: wordsOk && symOk && runOk && undefOk && dupOk && rngOk && regOk && unkOk && prog2Ok };
+  }
+  const BC_ASM_V = bcAsmVerify();
+
+  /* ================================================================
+     CARD — the assembler, after riscvCard.
+     ================================================================ */
+  const rvCardBC = $BC("riscvCard");
+  if (rvCardBC) {
+    const asmCardBC = document.createElement("section");
+    asmCardBC.className = "card stage-card"; asmCardBC.id = "asmCard";
+    asmCardBC.innerHTML =
+      '<span class="stage-tag">Computer Architecture · RISC-V assembler</span>' +
+      '<h2 style="margin-top:6px">RISC-V assembler — two passes, real words</h2>' +
+      '<p class="what">The datapath lab runs nine machine words it hands you ready-encoded. Here you write the program the way programmers do, in mnemonics, and the assembler does the encoding. <b>Pass 1</b> reads the source once, giving every instruction an address (4 bytes apart, from 0) and recording every label in a symbol table. <b>Pass 2</b> reads it again and emits the words, turning each label into a PC-relative offset. Two passes are needed because a branch can jump <i>forward</i> to a label pass 1 has not reached yet when the branch is first read — the <span class="mono">beq x6, x7, done</span> below is exactly that case. The subset is the datapath\'s own: <span class="mono">addi, add, sub, lw, sw, beq</span>, registers <span class="mono">x0</span>–<span class="mono">x31</span>, <span class="mono">#</span> comments. Errors name their line, the way a real assembler\'s do.</p>' +
+      '<div class="lab-row"><label style="font-size:13px">Source — edit it, break it, fix it:</label></div>' +
+      '<textarea class="bcx-src" id="bcA-src" spellcheck="false" aria-label="RISC-V assembly source"></textarea>' +
+      '<div class="lab-row"><button type="button" class="btn primary" id="bcA-asm" disabled>Assemble (pass 1 + pass 2)</button>' +
+      '<button type="button" class="btn" id="bcA-run" disabled>Run the words</button>' +
+      '<button type="button" class="btn" id="bcA-send" disabled>Send to the pipeline lab →</button>' +
+      '<button type="button" class="btn" id="bcA-reset">Restore the sum program</button></div>' +
+      '<ul class="bcx-errs" id="bcA-errs" aria-live="polite"></ul>' +
+      '<div class="bcx-pipewrap"><table class="bcx-pipe" id="bcA-table" aria-label="Assembler listing: address, machine word and source line"></table></div>' +
+      '<div class="seq-state" id="bcA-syms" aria-live="polite"></div>' +
+      '<div class="decimal-line" id="bcA-out" aria-live="polite"></div>' +
+      '<div class="decimal-line" id="bcA-verify" aria-live="polite"></div>' +
+      '<div class="lab-check"><span class="lab-check-q" id="bcA-q"></span><span id="bcA-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bcA-fb" aria-live="polite"></span></div>' +
+      '<div class="share-row"><button type="button" class="btn" id="bcA-newq">New question</button>' +
+      '<button type="button" class="btn" data-bcjump="riscvCard">Run these words on the single-cycle datapath ↑</button>' +
+      '<button type="button" class="btn" data-bcjump="pipeCard">The same program in a pipeline ↓</button></div>' +
+      '<p class="adv-only" style="font-size:12.5px;color:var(--muted)">Formal view: an assembler is a translator whose first pass computes the function <i>label → address</i> over the whole program and whose second pass is then a purely local encoding, one instruction at a time, because every fact it needs — the label addresses — is already tabulated. The branch offset it emits is not the label\'s address but the difference <i>target − this instruction\'s address</i>, which is why the same loop assembles identically wherever in memory it is loaded: position-independent code falls out of PC-relative branches for free. What the two passes cannot do is check that the program <i>means</i> anything: an assembler that emits a word for a branch to a label 5,000 bytes away is not being lenient, it is reporting, correctly, that the 13-bit B-field cannot hold the offset — encoding is a contract about widths, not about intent.</p>';
+    rvCardBC.insertAdjacentElement("afterend", asmCardBC);
+    $BC("bcA-src").value = BC_SRC_DEFAULT;
+    asmCardBC.querySelectorAll("[data-bcjump]").forEach(b => b.addEventListener("click", () => { clickMenuKeyBC(b.getAttribute("data-bcjump") === "pipeCard" ? "riscv-pipe" : "riscv-datapath"); jumpBC(b.getAttribute("data-bcjump")); }));
+    let asmDoneBC = false, asmWordsBC = null;
+    function renderAsmBC() {
+      const res = bcAssemble($BC("bcA-src").value);
+      const errs = $BC("bcA-errs"); errs.innerHTML = "";
+      res.errors.forEach(e => { const li = document.createElement("li"); li.textContent = "line " + e.line + ": " + e.msg; errs.appendChild(li); });
+      const tbl = $BC("bcA-table");
+      if (res.listing.length) {
+        let html = '<tr><th class="bcx-rowlab">Address</th><th>Machine word</th><th class="bcx-rowlab">Source (line)</th><th class="bcx-rowlab">Decoded back</th></tr>';
+        res.listing.forEach(L => { html += '<tr><td class="bcx-rowlab">' + hx(L.addr, 2) + '</td><td>' + hx(L.word, 8) + '</td><td class="bcx-rowlab">' + L.text.replace(/</g, "&lt;") + ' <span style="color:var(--muted)">(line ' + L.line + ')</span></td><td class="bcx-rowlab">' + L.asm + '</td></tr>'; });
+        tbl.innerHTML = html;
+      } else tbl.innerHTML = "";
+      const names = Object.keys(res.symbols);
+      $BC("bcA-syms").textContent = names.length ? "Pass 1 symbol table: " + names.map(n => n + " = " + hx(res.symbols[n], 2) + " (" + res.symbols[n] + ")").join(" · ") + " · program size " + res.size + " bytes" : "Pass 1 found no labels.";
+      asmWordsBC = res.errors.length === 0 && res.words.length ? res.words.slice() : null;
+      $BC("bcA-run").disabled = !asmDoneBC || !asmWordsBC;
+      $BC("bcA-send").disabled = !asmWordsBC;
+      $BC("bcA-out").textContent = res.errors.length ? "Assembly failed: " + res.errors.length + " error(s) — no words emitted. Fix the line(s) named above and assemble again."
+        : asmWordsBC ? "Assembled cleanly: " + asmWordsBC.length + " word(s). " + (JSON.stringify(asmWordsBC) === JSON.stringify(BC_KNOWN) ? "These are exactly the nine words the datapath lab runs — the source above is that program." : "A different program from the datapath lab's: run it here, or send it to the pipeline lab.") : "Nothing to assemble yet.";
+      return res;
+    }
+    $BC("bcA-asm").addEventListener("click", () => { asmDoneBC = true; renderAsmBC(); });
+    $BC("bcA-run").addEventListener("click", () => {
+      if (!asmWordsBC) return;
+      const r = bcRunWords(asmWordsBC);
+      const memStr = Object.keys(r.mem).map(k => "mem[" + k + "] = " + r.mem[k]).join(", ") || "no stores";
+      $BC("bcA-out").textContent = "Run: " + (r.halted ? "halted after " : "stopped at the step cap after ") + r.steps + " instruction(s). x5 = " + r.regs[5] + ", x6 = " + r.regs[6] + ", x7 = " + r.regs[7] + ", x9 = " + r.regs[9] + " · " + memStr + ".";
+    });
+    $BC("bcA-send").addEventListener("click", () => {
+      if (!asmWordsBC) return;
+      window.__bcAsmProgram = { words: asmWordsBC.slice(), note: "assembled from your source (" + asmWordsBC.length + " words)" };
+      if (window.__bcPipeAccept) window.__bcPipeAccept();
+      clickMenuKeyBC("riscv-pipe"); jumpBC("pipeCard");
+    });
+    $BC("bcA-reset").addEventListener("click", () => { $BC("bcA-src").value = BC_SRC_DEFAULT; if (asmDoneBC) renderAsmBC(); else { $BC("bcA-errs").innerHTML = ""; $BC("bcA-table").innerHTML = ""; $BC("bcA-out").textContent = ""; } });
+    sayBC($BC("bcA-verify"), BC_ASM_V.pass, "Load self-test — the default source assembles to the datapath lab's nine words " + (BC_ASM_V.wordsOk ? "✓" : "✗") +
+      " · symbols loop = 0x0C, done = 0x1C " + (BC_ASM_V.symOk ? "✓" : "✗") +
+      " · the words run to x5 = 55, mem[32] = 55 in 44 instructions " + (BC_ASM_V.runOk ? "✓" : "✗") +
+      " · undefined label, duplicate label, out-of-range immediate, x32 and an unknown mnemonic are each rejected on their own line " + (BC_ASM_V.undefOk && BC_ASM_V.dupOk && BC_ASM_V.rngOk && BC_ASM_V.regOk && BC_ASM_V.unkOk ? "✓" : "✗") +
+      " · a second program (count down from 3, store at 8) assembles and runs correctly " + (BC_ASM_V.prog2Ok ? "✓" : "✗"));
+    const bcAsmQs = [
+      { q: "Predict first: in the default source, what address does pass 1 give the label loop, and what offset does pass 2 encode in the branch back to it?", opts: ["loop = 0x0C, offset −12", "loop = 0x10, offset −16", "loop = 0x0C, offset −8", "loop = 0x0C, offset +12"], a: 0,
+        why: "Three instructions precede the label, at 0, 4 and 8, so loop lands on 12 = 0x0C. The branch back sits at 0x18, and the offset is target − branch address: 12 − 24 = −12. The sign is the whole point of PC-relative addressing: backward branches are negative." },
+      { q: "Predict first: the beq to done is read in pass 1 before done is defined. Why does the assembler not fail there?", opts: ["Because pass 2 does the encoding, after pass 1 has seen every label", "Because beq targets are filled in when the program runs", "Because forward branches are assembled as offset 0", "It does fail — the source must put done first"], a: 0,
+        why: "That is the entire reason there are two passes: pass 1's only job is to learn every label's address, so by the time pass 2 encodes the forward branch, done = 0x1C is already in the table and the offset 28 − 20 = +8 falls out." },
+      { q: "Predict first: a student writes addi x5, x0, 5000. What does the assembler say?", opts: ["It is rejected: 5000 does not fit the 12-bit signed immediate field", "It assembles, with the immediate wrapped to 5000 − 4096 = 904", "It assembles as two instructions", "It assembles, because immediates are 32-bit"], a: 0,
+        why: "The I-format immediate is 12 bits signed, −2048..2047. A real toolchain would need a lui/addi pair to build 5000; this subset has no lui, so the honest answer is an error naming the line, not a silent wrap." }
+    ];
+    let bcAsmQi = 0, bcAsmUnlocked = false;
+    function askBcAsmQ() {
+      const Q = bcAsmQs[bcAsmQi % bcAsmQs.length];
+      $BC("bcA-q").textContent = Q.q;
+      optBtnsBC($BC("bcA-opts"), Q.opts, (i, btn) => {
+        if (i === Q.a) {
+          sayBC($BC("bcA-fb"), true, "Correct. " + Q.why);
+          if (!bcAsmUnlocked) { bcAsmUnlocked = true; $BC("bcA-asm").disabled = false; if (asmWordsBC) $BC("bcA-run").disabled = false; }
+        } else sayBC($BC("bcA-fb"), false, "Not quite. " + Q.why);
+        $BC("bcA-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    $BC("bcA-newq").addEventListener("click", () => { bcAsmQi++; askBcAsmQ(); });
+    askBcAsmQ();
+  }
+
+  /* ================================================================
+     2) THE PIPELINE — a cycle-stepped 5-stage simulator. The
+     functional trace comes from bcRunWords; the simulator fetches
+     down the fall-through path, marks each fetch as the next
+     trace instruction or as wrong-path, and flushes wrong-path
+     instructions out of IF and ID when a taken branch resolves
+     in EX. Timing rules (stated on the card): forwarding from
+     EX/MEM and MEM/WB lets an ALU producer feed a consumer's EX
+     one cycle after its own; a load's data exists only at the
+     end of MEM, so its consumer's EX can be no earlier than two
+     cycles after the load's EX; without forwarding a consumer's
+     EX waits until the producer's WB cycle (write first half,
+     read in ID second half, so EX = producer EX + 3 at the
+     earliest).
+     ================================================================ */
+  function bcSourcesFor(d, kind) {
+    if (kind === "rtype" || kind === "store" || kind === "branch") return [d.rs1, d.rs2];
+    if (kind === "itype" || kind === "load") return [d.rs1];
+    return [];
+  }
+  function bcPipeSim(words, forwarding, cycleCap) {
+    const fun = bcRunWords(words, 1000);
+    const trace = fun.trace;
+    const byAddr = {}; words.forEach((w, i) => byAddr[i * 4] = w);
+    let cycle = 0, fetchPC = 0, lastReal = -1;
+    let sIF = null, sID = null, sEX = null, sMEM = null, sWB = null;
+    const instances = [], retired = [];
+    let flushedCount = 0;
+    function createInst(pc) {
+      const w = byAddr[pc], d = bcDec(w), kind = bcKind(d);
+      const real = lastReal + 1 < trace.length && trace[lastReal + 1].pc === pc;
+      const inst = { pc, word: w, asm: bcAsmText(d), d, kind, srcs: bcSourcesFor(d, kind),
+        wr: (kind === "rtype" || kind === "itype" || kind === "load") ? d.rd : null,
+        real, traceIdx: real ? lastReal + 1 : -1, exCycle: 0, log: {}, stalls: 0, flushed: false,
+        taken: real ? !!trace[lastReal + 1].taken : false, nextPC: real ? trace[lastReal + 1].next : pc + 4, retireCycle: 0 };
+      if (real) lastReal++;
+      instances.push(inst);
+      return inst;
+    }
+    function writerOf(inst, reg) {
+      for (let i = instances.indexOf(inst) - 1; i >= 0; i--) { const o = instances[i]; if (o.real && o.wr === reg) return o; }
+      return null;
+    }
+    function ready(inst, exC) {
+      for (const r of inst.srcs) {
+        if (r === 0) continue;
+        const w = writerOf(inst, r);
+        if (!w) continue;
+        if (!w.exCycle) return false;
+        if (forwarding) { if (exC < w.exCycle + (w.kind === "load" ? 2 : 1)) return false; }
+        else if (exC < w.exCycle + 3) return false;
+      }
+      return true;
+    }
+    function step() {
+      if (retired.length >= trace.length && !sIF && !sID && !sEX && !sMEM && !sWB) return false;
+      if (cycle >= (cycleCap || 5000)) return false;
+      cycle++;
+      const oIF = sIF, oID = sID, oEX = sEX, oMEM = sMEM;
+      let nWB = oMEM, nMEM = oEX, nEX = null, nID = null, nIF = null;
+      const flush = oEX && oEX.kind === "branch" && oEX.taken;
+      if (flush) {
+        [oID, oIF].forEach(x => { if (x) { x.flushed = true; flushedCount++; } });
+        fetchPC = oEX.nextPC;
+      }
+      let idStalled = false;
+      if (!flush && oID) {
+        if (ready(oID, cycle)) { nEX = oID; if (nEX) nEX.exCycle = cycle; }
+        else { nID = oID; idStalled = true; oID.stalls++; }
+      }
+      if (!flush && !nID && oIF) nID = oIF;
+      if (!flush && !nID && !oIF) { /* IF emptied into ID; fetch below */ }
+      if (!flush && nID !== oID && nID !== oIF) { /* unreachable guard */ }
+      const ifFree = flush || !oIF || nID === oIF;
+      if (ifFree) { if (byAddr[fetchPC] !== undefined) { nIF = createInst(fetchPC); fetchPC += 4; } }
+      else nIF = oIF;
+      if (!flush && oID && !nEX && !idStalled) nID = nID; /* ID vacated upward already handled */
+      sIF = nIF; sID = nID; sEX = nEX; sMEM = nMEM; sWB = nWB;
+      if (nIF) nIF.log[cycle] = "F";
+      if (nID) nID.log[cycle] = idStalled ? "d" : "D";
+      if (nEX) nEX.log[cycle] = "X";
+      if (nMEM) nMEM.log[cycle] = "M";
+      if (nWB) { nWB.log[cycle] = "W"; nWB.retireCycle = cycle; retired.push(nWB); }
+      return true;
+    }
+    function runAll() { let guard = 0; while (guard++ < (cycleCap || 5000)) { if (!step()) break; if (retired.length >= trace.length && trace.length > 0) { /* last retire recorded */ if (!sIF && !sID && !sEX && !sMEM) break; } } return totals(); }
+    function totals() {
+      const stallSum = retired.reduce((s, x) => s + x.stalls, 0);
+      const lastRet = retired.length ? retired[retired.length - 1].retireCycle : 0;
+      return { cycles: retired.length === trace.length && trace.length ? lastRet : cycle, retiredCount: retired.length,
+        stalls: stallSum, flushed: flushedCount, instances, retired, trace, fun,
+        complete: retired.length === trace.length && trace.length > 0 };
+    }
+    return { step, runAll, totals, state: () => ({ cycle, sIF, sID, sEX, sMEM, sWB }) };
+  }
+  function bcPipeVerify() {
+    const f = bcPipeSim(BC_SUM_WORDS, true).runAll();
+    const n = bcPipeSim(BC_SUM_WORDS, false).runAll();
+    const sameStream = t => JSON.stringify(t.retired.map(x => x.pc)) === JSON.stringify(t.trace.map(e => e.pc)) && t.retiredCount === 44;
+    const finOk = t => t.complete && t.fun.halted && t.fun.regs[5] === 55 && t.fun.regs[6] === 10 && t.fun.regs[7] === 10 && t.fun.regs[9] === 55 && t.fun.mem[32] === 55;
+    const lwPair = [bcEncI(32, 0, 2, 9, BC_OPC.LD), bcEncI(1, 9, 0, 10, BC_OPC.OPI)];
+    const luF = bcPipeSim(lwPair, true).runAll(), luN = bcPipeSim(lwPair, false).runAll();
+    const aluPair = [bcEncI(1, 0, 0, 5, BC_OPC.OPI), bcEncI(1, 5, 0, 6, BC_OPC.OPI)];
+    const alF = bcPipeSim(aluPair, true).runAll(), alN = bcPipeSim(aluPair, false).runAll();
+    return { fwdCycles: f.cycles, noCycles: n.cycles, fwdStalls: f.stalls, noStalls: n.stalls, fwdFlushed: f.flushed, noFlushed: n.flushed,
+      fwdOk: f.cycles === 68 && f.stalls === 0 && f.flushed === 20 && finOk(f),
+      noOk: n.cycles === 89 && n.stalls === 21 && n.flushed === 20 && finOk(n),
+      streamOk: sameStream(f) && sameStream(n),
+      luOk: luF.cycles === 7 && luF.stalls === 1 && luN.cycles === 8 && luN.stalls === 2,
+      aluOk: alF.cycles === 6 && alF.stalls === 0 && alN.cycles === 8 && alN.stalls === 2,
+      pass: false };
+  }
+  const BC_PIPE_V = bcPipeVerify();
+  BC_PIPE_V.pass = BC_PIPE_V.fwdOk && BC_PIPE_V.noOk && BC_PIPE_V.streamOk && BC_PIPE_V.luOk && BC_PIPE_V.aluOk;
+
+  /* ================================================================
+     CARD — the pipeline, after the assembler card.
+     ================================================================ */
+  const asmCardBC = $BC("asmCard");
+  if (asmCardBC) {
+    const pipeCardBC = document.createElement("section");
+    pipeCardBC.className = "card stage-card"; pipeCardBC.id = "pipeCard";
+    pipeCardBC.innerHTML =
+      '<span class="stage-tag">Computer Architecture · RISC-V pipeline</span>' +
+      '<h2 style="margin-top:6px">RISC-V in a pipeline — five stages, three hazards</h2>' +
+      '<p class="what">The single-cycle machine finishes one instruction before starting the next, so its clock must be slow enough for the slowest instruction. A pipeline overlaps them instead: while one instruction is in <b>EX</b>, the next is in <b>ID</b> and a third is being fetched. The price is three hazards, and the sum program exhibits all of them. <b>Data:</b> <span class="mono">add x5, x5, x6</span> needs the value the <span class="mono">addi</span> just ahead of it is still computing — solved by <i>forwarding</i> the result straight from the EX/MEM or MEM/WB latch, except after a <i>load</i>, whose data does not exist until MEM ends: that one still costs a stall. <b>Control:</b> the fetch unit guesses "not taken" and only learns the truth when the branch reaches EX, so a taken branch throws away the two instructions fetched behind it (a <i>flush</i>). <b>Structural</b> hazards this design avoids by construction: separate instruction and data memories, and a register file written in WB\'s first half and read in ID\'s second. Store data is gathered in EX, the conservative textbook choice. Step it, or run it, with forwarding on and off — the diagram shows every instruction\'s path, stalls as <span class="mono">d</span> and flushed instructions greyed.</p>' +
+      '<div class="lab-row"><span style="font-size:13px">Program:</span><span class="seg" role="group" aria-label="Program" id="bcP-progSeg"><button type="button" data-bcprog="sum" aria-pressed="true">Sum 1..10 (built in)</button><button type="button" data-bcprog="asm" aria-pressed="false" disabled>From the assembler</button></span>' +
+      '<span style="font-size:13px">Forwarding:</span><span class="seg" role="group" aria-label="Forwarding" id="bcP-fwdSeg"><button type="button" data-bcfwd="1" aria-pressed="true">On</button><button type="button" data-bcfwd="0" aria-pressed="false">Off</button></span></div>' +
+      '<div class="lab-row"><button type="button" class="btn" id="bcP-step" disabled>Step one cycle</button>' +
+      '<button type="button" class="btn primary" id="bcP-run" disabled>Run to the end</button>' +
+      '<button type="button" class="btn" id="bcP-reset" disabled>Reset</button></div>' +
+      '<div class="seq-state" id="bcP-state" aria-live="polite"></div>' +
+      '<div class="bcx-pipewrap"><table class="bcx-pipe" id="bcP-table" aria-label="Pipeline diagram: one row per fetched instruction, one column per cycle"></table></div>' +
+      '<div class="decimal-line" id="bcP-cmp" aria-live="polite"></div>' +
+      '<div class="decimal-line" id="bcP-verify" aria-live="polite"></div>' +
+      '<div class="lab-check"><span class="lab-check-q" id="bcP-q"></span><span id="bcP-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bcP-fb" aria-live="polite"></span></div>' +
+      '<div class="share-row"><button type="button" class="btn" id="bcP-newq">New question</button>' +
+      '<button type="button" class="btn" data-bcjump="asmCard">Write this program in the assembler ↑</button>' +
+      '<button type="button" class="btn" data-bcjump="riscvCard">The single-cycle datapath ↑</button></div>' +
+      '<p class="adv-only" style="font-size:12.5px;color:var(--muted)">Formal view: the pipeline\'s cycle count here is <i>retired + fill + stalls + flush losses</i>, and the two configurations expose the terms separately: forwarding gives 44 + 4 + 0 + 20 = 68, no forwarding gives 68 + 21 = 89 because every flush delay hides inside a dependency wait that was already longer. The speedup of 89/68 ≈ 1.31 is a <i>cycle-count</i> ratio only: the real comparison with the single-cycle machine is against its cycle <i>time</i>, since the pipeline\'s clock is set by one stage\'s delay rather than one whole instruction\'s. That is the honest version of the pipeline bargain — it does not make this loop retire in fewer cycles than 44 (nothing can, below one instruction per cycle), it makes each of its 68 cycles several times shorter than the single-cycle machine\'s 44.</p>';
+    asmCardBC.insertAdjacentElement("afterend", pipeCardBC);
+    pipeCardBC.querySelectorAll("[data-bcjump]").forEach(b => b.addEventListener("click", () => { clickMenuKeyBC(b.getAttribute("data-bcjump") === "asmCard" ? "riscv-asm" : "riscv-datapath"); jumpBC(b.getAttribute("data-bcjump")); }));
+    let pipeUnlockedBC = false, pipeFwdBC = true, pipeProgBC = "sum", pipeSimBC = null, pipeTotalsBC = null;
+    function pipeWordsBC() { return pipeProgBC === "asm" && window.__bcAsmProgram ? window.__bcAsmProgram.words : BC_SUM_WORDS; }
+    function pipeResetBC() {
+      pipeSimBC = bcPipeSim(pipeWordsBC(), pipeFwdBC); pipeTotalsBC = null;
+      renderPipeBC();
+    }
+    function renderPipeBC() {
+      const st = pipeSimBC.state(), t = pipeSimBC.totals();
+      const stageName = i => i ? i.asm + " @" + hx(i.pc, 2) : "—";
+      $BC("bcP-state").innerHTML = "<b>Cycle " + st.cycle + "</b> · IF: " + stageName(st.sIF) + " · ID: " + stageName(st.sID) + " · EX: " + stageName(st.sEX) + " · MEM: " + stageName(st.sMEM) + " · WB: " + stageName(st.sWB) +
+        "<br>Retired so far: " + t.retiredCount + " · dependency stalls so far: " + t.instances.filter(x => x.real).reduce((s, x) => s + x.stalls, 0) + " · flushed so far: " + t.flushed +
+        (pipeTotalsBC ? "<br><b>Finished: " + pipeTotalsBC.cycles + " cycles</b>, " + pipeTotalsBC.retiredCount + " retired, " + pipeTotalsBC.stalls + " stall cycle(s), " + pipeTotalsBC.flushed + " flushed fetch(es)." : "");
+      const maxC = Math.min(st.cycle, 200);
+      if (t.instances.length && maxC) {
+        let html = '<tr><th class="bcx-rowlab">Instruction</th>';
+        for (let c = 1; c <= maxC; c++) html += "<th>" + c + "</th>";
+        html += "</tr>";
+        t.instances.forEach(inst => {
+          html += '<tr' + (inst.flushed ? ' class="bcx-flushrow"' : "") + '><td class="bcx-rowlab">' + hx(inst.pc, 2) + " " + inst.asm + (inst.flushed ? " ✗" : "") + "</td>";
+          for (let c = 1; c <= maxC; c++) { const s = inst.log[c] || ""; html += '<td' + (s === "X" ? ' class="pX"' : s === "W" ? ' class="pW"' : "") + ">" + s + "</td>"; }
+          html += "</tr>";
+        });
+        $BC("bcP-table").innerHTML = html;
+      } else $BC("bcP-table").innerHTML = "";
+      if (pipeTotalsBC) {
+        const f = pipeTotalsBC.fun;
+        $BC("bcP-cmp").textContent = "Final state: x5 = " + f.regs[5] + ", x6 = " + f.regs[6] + ", x7 = " + f.regs[7] + ", x9 = " + f.regs[9] + ", mem[32] = " + (f.mem[32] || 0) + " — the single-cycle lab's answer. Cycle counts: single-cycle 44 (one per instruction, but each cycle as long as the slowest instruction) · this pipeline " + (pipeProgBC === "sum" ? "with forwarding 68, without 89" : pipeTotalsBC.cycles + " for the assembled program") + ".";
+      } else $BC("bcP-cmp").textContent = "";
+    }
+    $BC("bcP-step").addEventListener("click", () => { if (pipeSimBC.step()) { const t = pipeSimBC.totals(); if (t.complete) pipeTotalsBC = t; } else { const t = pipeSimBC.totals(); if (t.complete) pipeTotalsBC = t; } renderPipeBC(); });
+    $BC("bcP-run").addEventListener("click", () => { pipeTotalsBC = pipeSimBC.runAll(); renderPipeBC(); });
+    $BC("bcP-reset").addEventListener("click", pipeResetBC);
+    $BC("bcP-fwdSeg").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      pipeFwdBC = b.getAttribute("data-bcfwd") === "1";
+      $BC("bcP-fwdSeg").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+      pipeResetBC();
+    }));
+    $BC("bcP-progSeg").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      pipeProgBC = b.getAttribute("data-bcprog");
+      $BC("bcP-progSeg").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+      pipeResetBC();
+    }));
+    window.__bcPipeAccept = function () {
+      const btn = $BC("bcP-progSeg").querySelector('[data-bcprog="asm"]');
+      if (btn) { btn.disabled = false; btn.textContent = "From the assembler (" + window.__bcAsmProgram.words.length + " words)"; }
+      pipeProgBC = "asm";
+      $BC("bcP-progSeg").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x.getAttribute("data-bcprog") === "asm" ? "true" : "false"));
+      pipeResetBC();
+    };
+    sayBC($BC("bcP-verify"), BC_PIPE_V.pass, "Load self-test — sum 1..10 with forwarding: " + BC_PIPE_V.fwdCycles + " cycles, " + BC_PIPE_V.fwdStalls + " stalls, " + BC_PIPE_V.fwdFlushed + " flushed " + (BC_PIPE_V.fwdOk ? "✓" : "✗ (expected 68 / 0 / 20)") +
+      " · without forwarding: " + BC_PIPE_V.noCycles + " cycles, " + BC_PIPE_V.noStalls + " stalls " + (BC_PIPE_V.noOk ? "✓" : "✗ (expected 89 / 21)") +
+      " · the retired stream matches the functional trace instruction-for-instruction and the final state is x5 = 55, mem[32] = 55 " + (BC_PIPE_V.streamOk ? "✓" : "✗") +
+      " · load-use snippet: 7 cycles / 1 stall with forwarding, 8 / 2 without " + (BC_PIPE_V.luOk ? "✓" : "✗") +
+      " · dependent-addi snippet: 6 / 0 with forwarding, 8 / 2 without " + (BC_PIPE_V.aluOk ? "✓" : "✗"));
+    const bcPipeQs = [
+      { q: "Predict first: with forwarding ON, how many cycles does the sum program take in the pipeline?", opts: ["68 cycles", "44 cycles", "48 cycles", "89 cycles"], a: 0,
+        why: "44 retired instructions + 4 cycles of pipeline fill, and the only loss is control: 10 taken branches (9 loop-backs and the exit) flush 2 fetched instructions each, adding 20. No dependency ever stalls, because forwarding covers every producer-consumer pair in the loop. 48 forgets the flushes; 89 is the no-forwarding total." },
+      { q: "Predict first: lw x9, 32(x0) is followed immediately by addi x10, x9, 1. With forwarding ON, how many stall cycles does the pair cost?", opts: ["1 stall — the load's data exists only at the end of MEM", "0 stalls — forwarding fixes every dependency", "2 stalls", "3 stalls"], a: 0,
+        why: "Forwarding moves values between pipeline latches, but a load's value is not in any latch until MEM finishes: the addi's EX can be no earlier than two cycles after the load's EX, and the natural spacing is one, so exactly one bubble is inserted. This is the one dependency forwarding cannot fix." },
+      { q: "Predict first: the pipeline retires the sum in 68 cycles while the single-cycle machine needs 44. Is the pipeline slower?", opts: ["Not necessarily — its cycles are much shorter; the single-cycle clock must fit a whole instruction", "Yes — 68 > 44 settles it", "Yes — pipelines only help long programs", "No — the pipeline actually retires in 44 cycles too"], a: 0,
+        why: "Cycle count is only half the product: time = cycles × cycle time. The single-cycle machine's one cycle must cover fetch, decode, ALU, memory and write-back in series; the pipeline's cycle covers one stage. On a short, branch-heavy loop the pipeline can lose on count and still win decisively on time." }
+    ];
+    let bcPipeQi = 0;
+    function askBcPipeQ() {
+      const Q = bcPipeQs[bcPipeQi % bcPipeQs.length];
+      $BC("bcP-q").textContent = Q.q;
+      optBtnsBC($BC("bcP-opts"), Q.opts, (i, btn) => {
+        if (i === Q.a) {
+          sayBC($BC("bcP-fb"), true, "Correct. " + Q.why);
+          if (!pipeUnlockedBC) { pipeUnlockedBC = true; ["bcP-step", "bcP-run", "bcP-reset"].forEach(id => $BC(id).disabled = false); }
+        } else sayBC($BC("bcP-fb"), false, "Not quite. " + Q.why);
+        $BC("bcP-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    $BC("bcP-newq").addEventListener("click", () => { bcPipeQi++; askBcPipeQ(); });
+    askBcPipeQ();
+    pipeResetBC();
+  }
+
+  /* ================================================================
+     3) FSK — phase-continuous binary FSK at 16 samples per bit:
+     bit 0 completes one cycle per bit period (2 zero crossings),
+     bit 1 completes two (4 crossings). The demodulator counts
+     sign changes per bit window and decides at 3. The sample
+     phase starts at pi/16 so no sample ever sits exactly on a
+     zero (sample phases are odd multiples of pi/16, zeros are
+     even ones), which makes the clean counts exact rather than
+     approximate. Noise is a seeded LCG so the page and the
+     self-test see identical signals.
+     ================================================================ */
+  const BC_FSK_SPB = 16, BC_FSK_DEF = [1, 0, 1, 1, 0, 1, 0, 0];
+  function bcFskClean(bits) {
+    const out = []; let phase = Math.PI / 16;
+    bits.forEach(b => { const step = 2 * Math.PI * (b ? 2 : 1) / BC_FSK_SPB; for (let k = 0; k < BC_FSK_SPB; k++) { out.push(Math.sin(phase)); phase += step; } });
+    out.push(Math.sin(phase)); /* one guard sample: the last bit's window needs the pair that steps out of its final sample */
+    return out;
+  }
+  function bcFskNoise(n, sigma, seed) {
+    let s = seed >>> 0; const out = [];
+    for (let i = 0; i < n; i++) { s = (s * 1103515245 + 12345) % 2147483648; out.push((2 * (s / 2147483648) - 1) * sigma); }
+    return out;
+  }
+  function bcFskDemod(samples, nbits) {
+    const rec = [], cross = [];
+    for (let i = 0; i < nbits; i++) {
+      let c = 0;
+      for (let k = 0; k < BC_FSK_SPB; k++) {
+        const idx = i * BC_FSK_SPB + k, a = samples[idx], b = samples[idx + 1];
+        if (b !== undefined && ((a < 0 && b >= 0) || (a >= 0 && b < 0))) c++;
+      }
+      cross.push(c); rec.push(c >= 3 ? 1 : 0);
+    }
+    return { rec, cross };
+  }
+  function bcFskRun(bits, sigma, seed) {
+    const clean = bcFskClean(bits);
+    const noise = bcFskNoise(clean.length, sigma, seed === undefined ? 20261204 : seed);
+    const noisy = clean.map((v, i) => v + noise[i]);
+    const d = bcFskDemod(noisy, bits.length);
+    const dc = bcFskDemod(clean, bits.length);
+    let errors = 0; d.rec.forEach((r, i) => { if (r !== bits[i]) errors++; });
+    return { clean, noisy, rec: d.rec, cross: d.cross, cleanCross: dc.cross, errors };
+  }
+  function bcFskVerify() {
+    const pats = [BC_FSK_DEF, [0, 0, 0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1, 1], [1, 0, 1, 0, 1, 0, 1, 0], [0, 1, 1, 0, 0, 1, 0, 1]];
+    let cleanOk = true, crossOk = true;
+    pats.forEach(p => { const r = bcFskRun(p, 0); if (r.errors !== 0 || JSON.stringify(r.rec) !== JSON.stringify(p)) cleanOk = false; r.cleanCross.forEach((c, i) => { if (c !== (p[i] ? 4 : 2)) crossOk = false; }); });
+    const hi = bcFskRun(BC_FSK_DEF, 0.85);
+    const mid = bcFskRun(BC_FSK_DEF, 0.4);
+    return { cleanOk, crossOk, hiErrors: hi.errors, hiCross: hi.cross, midErrors: mid.errors, noiseOk: hi.errors >= 1, pass: cleanOk && crossOk && hi.errors >= 1 };
+  }
+  const BC_FSK_V = bcFskVerify();
+
+  /* ================================================================
+     CARD — FSK, appended to the modulation studio section.
+     ================================================================ */
+  const modSecBC = $BC("advModulation");
+  if (modSecBC) {
+    const fskCardBC = document.createElement("section");
+    fskCardBC.className = "card stage-card"; fskCardBC.id = "fskCard";
+    fskCardBC.innerHTML =
+      '<span class="stage-tag">Boards · Digital modulation — FSK</span>' +
+      '<h2 style="margin-top:6px">FSK — two tones, counted crossings</h2>' +
+      '<p class="what">Frequency-shift keying sends bits as tones: here a <b>0</b> is one full sine cycle per bit period and a <b>1</b> is two, generated exactly the way the waveform lab builds its signals, sample by sample at 16 samples per bit, with the phase carried continuously across bit boundaries so the wave never jumps. The receiver needs no oscillator and no filter: it is a <i>counter</i>. Count the zero crossings inside each bit window — a 0 produces <b>2</b>, a 1 produces <b>4</b> — and decide at 3. That is a real demodulator architecture (the zero-crossing counter), and it is why FSK survives in cheap radios: the information is in a count, not in an amplitude. Then add noise and watch the counts wobble off 2 and 4 until a bit flips: the bit-error readout is the price of a noisy channel, measured, not asserted. Click the bit cells to change the message.</p>' +
+      '<div class="lab-row"><span style="font-size:13px">Bits:</span><span id="bcF-bits" style="display:flex;gap:4px;flex-wrap:wrap"></span></div>' +
+      '<div class="lab-row"><label style="font-size:13px">Noise level σ <input type="range" id="bcF-noise" min="0" max="0.85" step="0.05" value="0" disabled style="vertical-align:middle"> <span class="mono" id="bcF-noiseVal">0.00</span> (signal amplitude 1.00)</label></div>' +
+      '<div style="border:1px solid var(--border);border-radius:6px;padding:6px;margin:8px 0"><canvas class="bcx-canvas" id="bcF-canvas" width="920" height="240" role="img" aria-label="FSK waveform: the clean signal faintly, the noisy received signal over it, with bit boundaries marked"></canvas></div>' +
+      '<div class="seq-state" id="bcF-cross" aria-live="polite"></div>' +
+      '<div class="decimal-line" id="bcF-out" aria-live="polite"></div>' +
+      '<div class="decimal-line" id="bcF-verify" aria-live="polite"></div>' +
+      '<div class="lab-check"><span class="lab-check-q" id="bcF-q"></span><span id="bcF-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bcF-fb" aria-live="polite"></span></div>' +
+      '<div class="share-row"><button type="button" class="btn" id="bcF-newq">New question</button>' +
+      '<button type="button" class="btn" data-bcjump="necCard">The NEC remote lab — pulses carrying bits ↑</button></div>' +
+      '<p class="adv-only" style="font-size:12.5px;color:var(--muted)">Formal view: this is continuous-phase FSK with modulation index <i>h</i> = 1 — the tone separation (one extra cycle per bit period, i.e. Δ<i>f</i> = the bit rate) equals the bit rate — the same family as the GMSK lineage that GSM is built on, minus the Gaussian pulse shaping. The zero-crossing counter is a frequency discriminator reduced to arithmetic: its estimate is <i>crossings / (2 × window)</i>, so its resolution is set by the window length, which is why real designs trade samples-per-bit against decision reliability. The noise experiment is a Monte-Carlo BER measurement with a fixed seed: at σ = 0.85 against an amplitude of 1 the per-sample SNR is poor enough that the count in a window is a genuinely random variable, and the observed errors are that randomness made visible.</p>';
+    modSecBC.appendChild(fskCardBC);
+    fskCardBC.querySelectorAll("[data-bcjump]").forEach(b => b.addEventListener("click", () => { clickMenuKeyBC("nec-lab"); jumpBC("necCard"); }));
+    let fskBitsBC = BC_FSK_DEF.slice(), fskUnlockedBC = false;
+    function drawFskBC() {
+      const sigma = parseFloat($BC("bcF-noise").value);
+      $BC("bcF-noiseVal").textContent = sigma.toFixed(2);
+      const r = bcFskRun(fskBitsBC, sigma);
+      const bitsHost = $BC("bcF-bits"); bitsHost.innerHTML = "";
+      fskBitsBC.forEach((b, i) => {
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn"; btn.textContent = b; btn.disabled = !fskUnlockedBC;
+        btn.setAttribute("aria-label", "Bit " + (i + 1) + ": " + b + (fskUnlockedBC ? " — click to flip" : ""));
+        btn.addEventListener("click", () => { fskBitsBC[i] = fskBitsBC[i] ? 0 : 1; drawFskBC(); });
+        bitsHost.appendChild(btn);
+      });
+      $BC("bcF-cross").innerHTML = "Zero crossings per bit window: " + r.cross.map((c, i) => "bit " + (i + 1) + " (" + fskBitsBC[i] + "): <b>" + c + "</b>").join(" · ");
+      const recStr = r.rec.map((b, i) => b === fskBitsBC[i] ? String(b) : '<span style="color:var(--red);font-weight:700">' + b + "</span>").join(" ");
+      $BC("bcF-out").innerHTML = "Sent: " + fskBitsBC.join(" ") + " · Recovered: " + recStr + " · <b>" + r.errors + " bit error(s)</b> of " + fskBitsBC.length + " (BER " + (r.errors / fskBitsBC.length).toFixed(3) + ") at σ = " + sigma.toFixed(2) + (r.errors ? " — the marked bit(s) were decided wrong: noise moved their crossing count across the threshold of 3." : " — every count landed on the right side of the threshold of 3.");
+      const cv = $BC("bcF-canvas"); if (!cv || !cv.clientWidth) return;
+      const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
+      cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+      const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const cs = getComputedStyle(document.documentElement);
+      const colGrid = cs.getPropertyValue("--canvas-grid").trim() || "#888", colTrace = cs.getPropertyValue("--canvas-trace").trim() || "#2563eb",
+        colSecond = cs.getPropertyValue("--canvas-second").trim() || "#888", colBad = cs.getPropertyValue("--red").trim() || "#dc2626", colText = cs.getPropertyValue("--muted").trim() || "#666";
+      const midY = H / 2, amp = H / 2 - 26, N = r.noisy.length;
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = colGrid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
+      ctx.font = "11px sans-serif"; ctx.fillStyle = colText;
+      for (let i = 1; i < fskBitsBC.length; i++) { const x = W * i / fskBitsBC.length; ctx.strokeStyle = colGrid; ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H - 8); ctx.stroke(); }
+      for (let i = 0; i < fskBitsBC.length; i++) { const x = W * (i + 0.5) / fskBitsBC.length; ctx.fillStyle = r.rec[i] !== fskBitsBC[i] ? colBad : colText; ctx.fillText("bit " + fskBitsBC[i] + " → " + r.rec[i], x - 16, 14); }
+      function trace(samples, style, width) { ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath(); samples.forEach((v, i) => { const x = W * i / (N - 1), y = midY - Math.max(-1.6, Math.min(1.6, v)) * amp / 1.6; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke(); }
+      trace(r.clean, colSecond, 1);
+      trace(r.noisy, colTrace, 1.6);
+    }
+    $BC("bcF-noise").addEventListener("input", drawFskBC);
+    sayBC($BC("bcF-verify"), BC_FSK_V.pass, "Load self-test — at zero noise all five test patterns are recovered bit-for-bit " + (BC_FSK_V.cleanOk ? "✓" : "✗") +
+      " · clean crossing counts are exactly 2 per 0 and 4 per 1 " + (BC_FSK_V.crossOk ? "✓" : "✗") +
+      " · at σ = 0.40 the default message shows " + BC_FSK_V.midErrors + " error(s) · at σ = 0.85 it shows " + BC_FSK_V.hiErrors + " error(s) (counts " + BC_FSK_V.hiCross.join(", ") + ") — noise flipping bits as promised " + (BC_FSK_V.noiseOk ? "✓" : "✗"));
+    const bcFskQs = [
+      { q: "Predict first: the receiver counts 4 zero crossings in a bit window. Which bit was sent, and why?", opts: ["A 1 — the high tone completes two cycles in the window, and each cycle crosses zero twice", "A 0 — more crossings means a slower wave", "Neither — crossings carry no information", "A 1, but only if the amplitude is also larger"], a: 0,
+        why: "Frequency is cycles per window, and every cycle crosses zero twice — once going down, once coming up. Two cycles in the window give 4 crossings and identify the high tone, the 1, without the receiver measuring amplitude or phase at all." },
+      { q: "Predict first: as the noise level rises toward the signal amplitude, what happens to the demodulator's counts?", opts: ["They wobble off exactly 2 and 4, and a count that crosses the threshold of 3 flips the bit", "Nothing — counting is immune to noise", "The counts stay exact but the bits arrive later", "The wave's frequency changes, so the sender is at fault"], a: 0,
+        why: "Noise adds a random wiggle to every sample; near a genuine zero crossing it can create extra sign changes or erase one. The count is then 3 or 5 instead of 4, or 1 or 3 instead of 2 — and any count landing on the wrong side of the decision threshold is a bit error." }
+    ];
+    let bcFskQi = 0;
+    function askBcFskQ() {
+      const Q = bcFskQs[bcFskQi % bcFskQs.length];
+      $BC("bcF-q").textContent = Q.q;
+      optBtnsBC($BC("bcF-opts"), Q.opts, (i, btn) => {
+        if (i === Q.a) {
+          sayBC($BC("bcF-fb"), true, "Correct. " + Q.why);
+          if (!fskUnlockedBC) { fskUnlockedBC = true; $BC("bcF-noise").disabled = false; drawFskBC(); }
+        } else sayBC($BC("bcF-fb"), false, "Not quite. " + Q.why);
+        $BC("bcF-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    $BC("bcF-newq").addEventListener("click", () => { bcFskQi++; askBcFskQ(); });
+    askBcFskQ();
+    drawFskBC();
+  }
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBC(groupName, afterKey, spec) {
+    const list = $BC("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BC("menuPanel"); if (p) p.hidden = true; const mb = $BC("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBC("Computer Architecture", "riscv-datapath", {
+    key: "riscv-asm", label: "RISC-V assembler — two passes, real words",
+    hint: "Write RV32I in mnemonics and assemble it: pass 1 turns labels into addresses, pass 2 emits the exact machine words the datapath lab runs — and every error names its line",
+    search: "riscv assembler two pass symbol table label address machine code encoding rv32i addi add sub lw sw beq mnemonic source listing errors simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBC("asmCard"); }
+  });
+  addMenuItemBC("Computer Architecture", "riscv-asm", {
+    key: "riscv-pipe", label: "RISC-V in a pipeline — five stages, three hazards",
+    hint: "The sum 1..10 program overlapped through IF, ID, EX, MEM and WB: forwarding, the one load-use stall forwarding cannot fix, and two flushed fetches per taken branch — 68 cycles against the single-cycle machine's 44 long ones",
+    search: "riscv pipeline five stage if id ex mem wb forwarding hazard data control load use stall branch flush bubble cycle count datapath patterson hennessy simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBC("pipeCard"); }
+  });
+  addMenuItemBC("Boards, Modulation & Projects", "nec-lab", {
+    key: "fsk-lab", label: "FSK — two tones, counted crossings",
+    hint: "Frequency-shift keying: a 0 is one sine cycle per bit, a 1 is two, and the receiver is a counter — count the zero crossings per bit window, decide at 3, then raise the noise and watch bits flip",
+    search: "fsk frequency shift keying modulation demodulation zero crossing counter tone binary bit error rate ber noise channel modem continuous phase simulator lab",
+    level: "intermediate", go: () => { setTopArea("advanced"); syncRail("advanced"); const pb = document.querySelector('#advPicker [data-adv="modulation"]'); if (pb) pb.click(); jumpBC("fskCard"); }
+  });
+  (function rebuildCountsBC() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBC = { total, counts };
+  })();
+  window.__roundBCSelfTest = {
+    assembler: BC_ASM_V, pipeline: BC_PIPE_V, fsk: BC_FSK_V,
+    counts: window.__countsBC,
+    pass: BC_ASM_V.pass && BC_PIPE_V.pass && BC_FSK_V.pass &&
+      !!$BC("asmCard") && !!$BC("pipeCard") && !!$BC("fskCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="riscv-asm"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="riscv-pipe"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="fsk-lab"]')
+  };
+})();
+</script>
