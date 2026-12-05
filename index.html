@@ -40459,3 +40459,696 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+
+<style>
+/* ===== Round BD — readers-writers, Pierce oscillator, FP special values ===== */
+.bdx-table{border-collapse:collapse;margin:10px 0;font-size:13px}
+.bdx-table td,.bdx-table th{border:1px solid var(--border);padding:4px 8px;text-align:center;font-family:ui-monospace,Menlo,monospace}
+.bdx-table th{background:var(--surface);font-weight:700;font-family:inherit}
+.bdx-table td.bdx-bad{color:var(--red);font-weight:700}
+.bdx-table td.bdx-good{color:var(--green);font-weight:700}
+.bdx-table td.bdx-l{text-align:left;font-family:inherit}
+.bdx-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+.bdx-chip{border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface)}
+.bdx-chip.hot{box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.bdx-chip.dim{opacity:.55}
+.bdx-gantt{display:flex;gap:2px;flex-wrap:nowrap;margin:6px 0;overflow-x:auto}
+.bdx-gcell{min-width:34px;text-align:center;padding:4px 2px;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);white-space:nowrap}
+.bdx-gcell.rd{background:#dbeafe}.bdx-gcell.wr{background:#dcfce7}
+.bdx-gcell.past{opacity:.45}.bdx-gcell.now{box-shadow:inset 0 0 0 2px var(--red);font-weight:700}
+.bdx-glab{min-width:118px;font-size:12px;padding:4px 6px 4px 0;font-family:ui-monospace,Menlo,monospace}
+.bdx-canvas{width:100%;height:auto;display:block}
+.bdx-diagrams{display:flex;gap:18px;flex-wrap:wrap;margin:10px 0}
+.bdx-diagrams figure{margin:0;flex:1 1 300px;min-width:280px}
+.bdx-diagrams figcaption{font-size:12.5px;color:var(--muted);margin-top:4px}
+.bdx-diagrams svg{width:100%;height:auto;display:block;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND BD — three new labs:
+   1) readers-writers — "Readers–writers — the writer who never
+      gets in" (Operating Systems, card after piCard, menu after
+      priority-inversion). The synchronisation classic the OS
+      thread lacked, on the same kind of tick engine as the
+      priority-inversion lab: R1 arrives at t=0 and reads for 5
+      ticks; W1 arrives at t=1 wanting 3 ticks of writing; five
+      more readers arrive every 2 ticks and read for 5 each, so
+      the room never empties until the stream ends. Under
+      reader-preference (the first readers–writers solution:
+      readcount + wrt semaphore, readers never wait while anyone
+      is reading) every new reader walks past W1: W1 waits 14
+      ticks (t=1..14, admitted t=15), readers wait 0 between
+      them, makespan 18. Under writer-preference (the third
+      solution: a waiting writer closes the door behind it) W1
+      waits 4 ticks (admitted t=5, as soon as R1 drains), and
+      the readers pay instead: 12 ticks of waiting between them,
+      makespan 15. Extend the stream by two readers and the
+      reader-preference wait grows to 18 while the
+      writer-preference wait stays 4 — starvation is unbounded
+      growth, fairness is a bound. All numbers are measured by
+      the shipped simulator, and the exclusion invariant (never
+      a writer and a reader in the room together) is checked on
+      every frame of both policies and both scenarios.
+   2) pierce-oscillator — "Crystal oscillator — the Pierce
+      circuit, and why the clock is quartz" (Logic & Circuits,
+      card after opampCard, menu after op-amp). Every sequential
+      lab on the site assumes a clock; this one asks where it
+      comes from. A ring of 5 inverters oscillates with period
+      2 x 5 x t_pd; sized for 16.000 MHz at t_pd = 6.25 ns, it
+      lands at 12.308 MHz when the delays grow 30% and 22.857
+      MHz when they shrink 30% — the frequency is made of gate
+      delays, so it inherits everything that moves them. The
+      Pierce circuit (one unbuffered inverter, the crystal in
+      its feedback path, two load capacitors) is counted
+      instead by the quartz: at its rated load CL = 16 pF (two
+      24 pF caps plus 4 pF of stray) it runs at exactly
+      16.000000 MHz, and the standard pulling law
+      df/f = (C1/2)(1/(C0+CL) - 1/(C0+16)), C1 = 0.016 pF,
+      C0 = 4 pF, moves it by only +171.4 ppm at CL = 10 pF down
+      to -146.0 ppm at CL = 27.5 pF. Worst case against worst
+      case, the ring's error (428,571 ppm) is 2,500 times the
+      crystal's pulling error, and still over 2,000 times once
+      the crystal is charged a further +/-20 ppm of temperature
+      drift. Edge counts in a 10 us gate make it concrete: 160
+      crystal cycles against 123 or 228 ring cycles.
+   3) fp-special — "Special values — IEEE 754 at the edges"
+      (Logic & Circuits, card after fpDivCard, menu after
+      fp-div). The three float steppers worked ordinary numbers;
+      this lab works the twelve cases the standard spends its
+      edge rules on: 1/+0 = +Inf, 1/-0 = -Inf (zero has a sign),
+      0/0, Inf-Inf, 0 x Inf and NaN+1 all NaN, the smallest
+      subnormal halved to exactly the tie point and rounded to
+      even (0), subnormal + subnormal exact, the largest
+      subnormal plus one unit crossing seamlessly into the
+      smallest normal, the smallest normal halved into a
+      subnormal (gradual underflow), 1.0 absorbing the smallest
+      subnormal whole, and the largest float doubled into
+      overflow. Every case is computed by the page and checked
+      against hand-derived bit patterns; NaN results are
+      asserted as a class (exponent all ones, fraction nonzero)
+      because the payload is not standardised — this engine
+      produces 0xFFC00000 for the invalid operations and
+      returns the input's 0x7FC00000 payload for the
+      propagation case, and the card says so. A 2,000-pattern
+      seeded round-trip (bits -> value -> bits, NaNs excluded)
+      and a 40-cell classification sweep back the decoder.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBD() {
+  const $BD = id => document.getElementById(id);
+  function jumpBD(id) { const el = id && $BD(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBD(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBD(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBD(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hxBD = (v, w) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) READERS–WRITERS — the model. A tick engine in the
+     priority-inversion lab's style: arrivals and admissions are
+     zero-time at the start of a tick; every admitted task then
+     runs one tick. A reader may share the room with other
+     readers; a writer must be alone in it. The two policies
+     differ only in the admission rule:
+       RP (reader-preference): a waiting reader is admitted
+         whenever no writer is in the room — a waiting writer
+         does not block it. A writer is admitted only into an
+         empty room.
+       WP (writer-preference): once a writer is waiting, no new
+         reader is admitted; the readers already in finish, the
+         writer goes next, and only then do readers resume.
+     ================================================================ */
+  function bdRwSim(pref, arrivals) {
+    const tasks = arrivals.map(a => ({ name: a.name, kind: a.kind, at: a.at, work: a.work, state: "future", admitted: -1, finished: -1, left: a.work }));
+    let activeR = [], activeW = null;
+    const frames = [];
+    let t = 0, guard = 0;
+    const waiting = () => tasks.filter(x => x.state === "waiting");
+    function admit(x) { x.state = "active"; x.admitted = t; if (x.kind === "W") activeW = x; else activeR.push(x); }
+    function tryAdmit() {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        const wq = waiting().filter(x => x.kind === "W");
+        const rq = waiting().filter(x => x.kind === "R");
+        if (pref === "WP") {
+          if (!activeW && activeR.length === 0 && wq.length) { admit(wq[0]); changed = true; }
+          else if (!activeW && !wq.length && rq.length) { rq.forEach(admit); changed = true; }
+        } else {
+          if (!activeW && rq.length) { rq.forEach(admit); changed = true; }
+          else if (!activeW && activeR.length === 0 && wq.length) { admit(wq[0]); changed = true; }
+        }
+      }
+    }
+    while (tasks.some(x => x.state !== "done") && guard++ < 500) {
+      tasks.forEach(x => { if (x.state === "future" && x.at === t) x.state = "waiting"; });
+      tryAdmit();
+      frames.push({ t, readers: activeR.map(x => x.name), writer: activeW ? activeW.name : null,
+        waitingR: waiting().filter(x => x.kind === "R").map(x => x.name), waitingW: waiting().filter(x => x.kind === "W").map(x => x.name) });
+      const running = activeW ? [activeW] : activeR.slice();
+      running.forEach(x => { x.left--; if (x.left === 0) { x.state = "done"; x.finished = t + 1; } });
+      activeR = activeR.filter(x => x.state === "active");
+      if (activeW && activeW.state !== "active") activeW = null;
+      t++;
+    }
+    const W1 = tasks.find(x => x.name === "W1");
+    const readers = tasks.filter(x => x.kind === "R");
+    return { frames, tasks, makespan: t,
+      w1Wait: W1.admitted - W1.at, w1Admit: W1.admitted, w1Finish: W1.finished,
+      readerWaitTotal: readers.reduce((s, x) => s + (x.admitted - x.at), 0),
+      starvedTicks: frames.filter(f => f.waitingW.includes("W1") && f.readers.length > 0).length,
+      maxReaders: frames.reduce((m, f) => Math.max(m, f.readers.length), 0),
+      exclusionOk: frames.every(f => !(f.writer && f.readers.length > 0)),
+      workOk: tasks.every(x => frames.filter(f => f.writer === x.name || f.readers.includes(x.name)).length === x.work) };
+  }
+  const BD_RW_BASE = [
+    { name: "R1", kind: "R", at: 0, work: 5 }, { name: "W1", kind: "W", at: 1, work: 3 },
+    { name: "R2", kind: "R", at: 2, work: 5 }, { name: "R3", kind: "R", at: 4, work: 5 },
+    { name: "R4", kind: "R", at: 6, work: 5 }, { name: "R5", kind: "R", at: 8, work: 5 },
+    { name: "R6", kind: "R", at: 10, work: 5 }];
+  const BD_RW_EXT = BD_RW_BASE.concat([{ name: "R7", kind: "R", at: 12, work: 5 }, { name: "R8", kind: "R", at: 14, work: 5 }]);
+  function bdRwVerify() {
+    const rp = bdRwSim("RP", BD_RW_BASE), wp = bdRwSim("WP", BD_RW_BASE);
+    const rpX = bdRwSim("RP", BD_RW_EXT), wpX = bdRwSim("WP", BD_RW_EXT);
+    return { rp, wp, rpX, wpX,
+      pass: rp.w1Wait === 14 && rp.w1Admit === 15 && rp.makespan === 18 && rp.readerWaitTotal === 0 && rp.starvedTicks === 14 && rp.maxReaders === 3 &&
+        wp.w1Wait === 4 && wp.w1Admit === 5 && wp.makespan === 15 && wp.readerWaitTotal === 12 && wp.starvedTicks === 4 && wp.maxReaders === 5 &&
+        rpX.w1Wait === 18 && wpX.w1Wait === 4 &&
+        rp.exclusionOk && wp.exclusionOk && rpX.exclusionOk && wpX.exclusionOk && rp.workOk && wp.workOk && rpX.workOk && wpX.workOk };
+  }
+  const BD_RW_V = bdRwVerify();
+  window.__readersWriters = { sim: bdRwSim, base: BD_RW_BASE, ext: BD_RW_EXT, verify: bdRwVerify };
+
+  /* ================================================================
+     CARD — readers-writers, after piCard.
+     ================================================================ */
+  const rw = { policy: "RP", tick: 0, answered: false };
+  const RW_SIMS = { RP: BD_RW_V.rp, WP: BD_RW_V.wp };
+  const rwSec = document.createElement("section");
+  rwSec.className = "card stage-card"; rwSec.id = "rwCard"; rwSec.style.marginTop = "16px";
+  rwSec.innerHTML =
+    '<span class="stage-tag">Operating Systems · Synchronisation</span>' +
+    "<h2>Readers–writers — the writer who never gets in</h2>" +
+    '<p class="what">A shared file, many readers, occasional writers. Readers may share the room — reading changes nothing — but a writer must be <b>alone</b> in it. <b>R1</b> arrives at t = 0 and reads for 5 ticks. <b>W1</b> arrives at t = 1 wanting 3 ticks of writing. Then the readers keep coming: <b>R2 to R6</b>, one every 2 ticks, each reading for 5 — so the room never quite empties. Two classic semaphore solutions differ in exactly one admission rule. <b>Reader-preference</b> (the first solution: a readcount guarded by a mutex, the first reader takes the writer semaphore, the last one releases it) admits a new reader whenever anybody is reading — a waiting writer does not block it. <b>Writer-preference</b> (the third solution) closes the door the moment a writer announces itself: no new reader enters until the writer has been in and out. Step both schedules and measure what W1\'s wait does — then ask what happens to that wait if the reader stream never ends. Every number on this card is measured by the simulator, not asserted.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bdR-mode">Policy: reader-preference</button><button type="button" class="btn primary" id="bdR-step">Step one tick ▸</button><button type="button" class="btn" id="bdR-run">Run to the end ▸</button><button type="button" class="btn" id="bdR-reset">Reset</button></div>' +
+    '<div id="bdR-gantts"></div>' +
+    '<div class="seq-state" id="bdR-state" style="margin-top:6px"></div>' +
+    '<div class="bdx-chips" id="bdR-tasks"></div>' +
+    '<div class="ac-trace" id="bdR-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bdR-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bdR-q"></span><span id="bdR-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bdR-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bdR-newq">New question</button>' +
+    '<button type="button" class="btn" data-bdrlink="tas">The lock both policies are built on — test-and-set →</button>' +
+    '<button type="button" class="btn" data-bdrlink="pi">Starvation measured from the scheduler side — priority inversion →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: reader-preference is the first readers–writers solution — readers keep a count under a mutex; the first reader waits on the writer semaphore <i>wrt</i>, the last posts it; writers simply wait and post <i>wrt</i>. Nothing in it bounds a writer\'s wait: a reader stream that keeps the count above zero postpones the writer indefinitely, which is starvation in the strict sense, not slowness. Writer-preference (the third solution) adds a turnstile semaphore a reader must pass before joining the count, and the first waiting writer closes that turnstile behind itself: readers already inside drain, the writer runs, then the turnstile reopens. The writer\'s wait is then bounded by the longest remaining read, and the cost moves to the readers — here, 12 ticks shared between five of them. Neither solution is "fair" in the abstract; each is a decision about whose wait is bounded, which is why real systems expose it as a policy (a read-write lock with a stated preference) rather than hiding it.</p>';
+  const piElBD = $BD("piCard");
+  if (piElBD && piElBD.parentNode) piElBD.parentNode.insertBefore(rwSec, piElBD.nextSibling);
+  else { const ov2 = $BD("sysOs"); if (ov2) ov2.appendChild(rwSec); }
+  rwSec.querySelector("[data-bdrlink='tas']").addEventListener("click", () => { if (!clickMenuKeyBD("test-and-set")) jumpBD("rwCard"); });
+  rwSec.querySelector("[data-bdrlink='pi']").addEventListener("click", () => { if (!clickMenuKeyBD("priority-inversion")) jumpBD("rwCard"); });
+  function rwGanttHTML(sim, label, active) {
+    let s = '<div class="bdx-gantt"><span class="bdx-glab">' + label + "</span>";
+    sim.frames.forEach((f, i) => {
+      const who = f.writer ? f.writer : f.readers.length ? f.readers.join("+") : "·";
+      const cls = "bdx-gcell" + (f.writer ? " wr" : f.readers.length ? " rd" : "") +
+        (active && i < rw.tick ? " past" : "") + (active && i === rw.tick - 1 ? " now" : "");
+      s += '<span class="' + cls + '" title="t = ' + f.t + '">' + who + "</span>";
+    });
+    return s + "</div>";
+  }
+  function rwRender() {
+    const sim = RW_SIMS[rw.policy], other = RW_SIMS[rw.policy === "RP" ? "WP" : "RP"];
+    rwSec.querySelector("#bdR-mode").textContent = "Policy: " + (rw.policy === "RP" ? "reader-preference" : "writer-preference");
+    rwSec.querySelector("#bdR-gantts").innerHTML =
+      rwGanttHTML(RW_SIMS.RP, "reader-pref", rw.policy === "RP") + rwGanttHTML(RW_SIMS.WP, "writer-pref", rw.policy === "WP");
+    const upto = Math.min(rw.tick, sim.makespan);
+    const f = upto > 0 ? sim.frames[upto - 1] : null;
+    const w1 = sim.tasks.find(x => x.name === "W1");
+    const host = rwSec.querySelector("#bdR-state"); host.innerHTML = "";
+    const w1Cell = !f ? "arrives at t = 1" : upto <= w1.at ? "arrives at t = 1" :
+      upto <= w1.admitted ? "waiting — " + (upto - w1.at) + " of " + sim.w1Wait + " ticks" :
+      upto < w1.finished ? "WRITING (admitted t = " + w1.admitted + ")" : "done — wrote at t = " + w1.admitted + ", waited " + sim.w1Wait;
+    const cells = [
+      [String(upto) + " / " + sim.makespan, "ticks stepped (selected schedule)", upto > 0],
+      [w1Cell, "W1, the writer (other policy: waits " + other.w1Wait + ")", false],
+      [f ? (f.writer ? f.writer + " alone" : f.readers.length ? f.readers.join(", ") + " reading" : "empty") : "—", "who is in the room at the current tick", !!f && (f.readers.length > 0 || !!f.writer)],
+      [String(sim.w1Wait), "ticks W1 waits in the whole schedule (measured)", false],
+      [String(sim.readerWaitTotal), "ticks the six readers wait between them (measured)", false],
+      ["t = " + sim.makespan, "when everything is done (other policy: t = " + other.makespan + ")", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const dv = document.createElement("div"); dv.className = "seq-cell" + (on ? " one" : "");
+      dv.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(dv);
+    });
+    let th = '<span class="ry-role">at the current tick:</span>';
+    if (!f) th += '<span class="bdx-chip dim">nothing has run yet</span>';
+    else {
+      sim.tasks.forEach(x => {
+        let st;
+        if (f.t < x.at) st = "not arrived";
+        else if (x.finished >= 0 && f.t >= x.finished) st = "done";
+        else if (f.writer === x.name) st = "writing";
+        else if (f.readers.includes(x.name)) st = "reading";
+        else st = "waiting";
+        th += '<span class="bdx-chip' + (st === "reading" || st === "writing" ? " hot" : st === "done" || st === "not arrived" ? " dim" : "") + '">' + x.name + " · " + st + "</span>";
+      });
+    }
+    rwSec.querySelector("#bdR-tasks").innerHTML = th;
+    const tr = rwSec.querySelector("#bdR-trace");
+    if (rw.tick === 0) tr.textContent = "Loaded paused. Step the " + (rw.policy === "RP" ? "reader-preference" : "writer-preference") + " schedule: watch the room never empty under one policy, and the door close behind W1 under the other.";
+    else {
+      const fr = sim.frames[rw.tick - 1];
+      const ev = [];
+      sim.tasks.forEach(x => { if (x.at === fr.t) ev.push(x.name + " arrives"); if (x.admitted === fr.t) ev.push(x.name + " is admitted"); if (x.finished === fr.t + 1) ev.push(x.name + " finishes"); });
+      let msg = "t = " + fr.t + ": " + (fr.writer ? fr.writer + " writes, alone in the room" : fr.readers.length ? fr.readers.join(", ") + " read" + (fr.readers.length > 1 ? "" : "s") : "the room is empty") + ".";
+      if (ev.length) msg += " " + ev.join("; ") + ".";
+      if (fr.waitingW.includes("W1") && fr.readers.length) msg += rw.policy === "RP"
+        ? " W1 is waiting while readers read — and under reader-preference the next reader to arrive will be admitted straight past it."
+        : " W1 is waiting, but under writer-preference the door is already closed: no new reader will be admitted until W1 has written.";
+      if (rw.tick >= sim.makespan) msg += " Schedule complete: W1 waited " + sim.w1Wait + " ticks; the readers waited " + sim.readerWaitTotal + " between them. Add two more readers to the stream and the reader-preference wait grows to 18 while the writer-preference wait stays 4 (both measured by the same engine at load) — an unbounded wait is not a long wait, it is a different kind of failure.";
+      tr.textContent = msg;
+    }
+    rwSec.querySelector("#bdR-verify").textContent = "Self-test at load: the shipped engine produced both schedules and measured them — under reader-preference W1 waits 14 ticks (admitted t = 15, makespan 18, readers wait 0); under writer-preference W1 waits 4 (admitted t = 5, makespan 15, readers wait 12 between them); with two extra readers the waits become 18 and 4; no frame of any run ever holds a writer and a reader together. All " + (BD_RW_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__readersWritersCheck).";
+  }
+  rwSec.querySelector("#bdR-mode").addEventListener("click", () => { rw.policy = rw.policy === "RP" ? "WP" : "RP"; rw.tick = 0; rwRender(); });
+  rwSec.querySelector("#bdR-step").addEventListener("click", () => { const sim = RW_SIMS[rw.policy]; if (rw.tick < sim.makespan) rw.tick++; rwRender(); });
+  rwSec.querySelector("#bdR-run").addEventListener("click", () => { rw.tick = RW_SIMS[rw.policy].makespan; rwRender(); });
+  rwSec.querySelector("#bdR-reset").addEventListener("click", () => { rw.tick = 0; rwRender(); });
+  const bdRwQs = [
+    { q: "Predict first: W1 arrives at t = 1 while R1 is reading. Readers keep arriving every 2 ticks and read for 5. Under reader-preference, when does W1 finally write?", opts: ["At t = 15 — it waits 14 ticks, until the reader stream ends and the room finally empties", "At t = 5, the moment R1 finishes", "At t = 6 — a writer never waits for more than one reader", "At t = 3 — a waiting writer blocks new readers from entering"], a: 0,
+      why: "Under reader-preference a new reader is admitted whenever anyone is reading, so the room never empties while the stream lasts: R1 hands over to R2 and R3, and so on to R6, whose read ends at t = 15. W1's 14-tick wait is not bad luck; it is the admission rule, and a longer stream makes it longer without limit." },
+    { q: "Predict first: same arrivals, writer-preference. What happens to W1's wait, and who pays for it?", opts: ["W1 waits 4 ticks — and the readers pay instead, queueing behind it for 12 ticks between them", "Still 14 ticks — the policy only renames the queue", "0 ticks — a writer preempts readers in mid-read", "4 ticks, and no reader waits a single tick longer"], a: 0,
+      why: "The moment W1 announces itself, the door closes: R2 and R3 arrive to a closed door, R1 drains at t = 5, and W1 writes at once — a 4-tick wait, bounded by the one read already in progress. The cost is real but moved: R2 waits 6, R3 waits 4, R4 waits 2 — 12 ticks of reader waiting that reader-preference charged to nobody." }
+  ];
+  let bdRwQi = 0;
+  function askBdRwQ() {
+    const Q = bdRwQs[bdRwQi % bdRwQs.length];
+    rwSec.querySelector("#bdR-q").textContent = Q.q;
+    optBtnsBD(rwSec.querySelector("#bdR-opts"), Q.opts, (i, btn) => {
+      sayBD(rwSec.querySelector("#bdR-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!rw.answered) { rw.answered = true; ["bdR-step", "bdR-run"].forEach(id => { rwSec.querySelector("#" + id).disabled = false; }); }
+      rwSec.querySelector("#bdR-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  ["bdR-step", "bdR-run"].forEach(id => { rwSec.querySelector("#" + id).disabled = true; });
+  rwSec.querySelector("#bdR-newq").addEventListener("click", () => { bdRwQi++; askBdRwQ(); });
+  askBdRwQ();
+  rwRender();
+
+  /* ================================================================
+     2) PIERCE OSCILLATOR — the model. The ring: N = 5 inverters,
+     period 2 x N x t_pd, t_pd = 6.25 ns nominal (16.000 MHz);
+     the drift input scales every delay together, the way supply
+     and temperature do. The crystal: rated 16.000 MHz at
+     CL = 16 pF; the load from two equal caps Cg to ground is
+     CL = Cg/2 + Cstray (4 pF of board stray); the pulling law is
+     df/f = (C1/2) x (1/(C0+CL) - 1/(C0+CLref)) with motional
+     C1 = 0.016 pF and shunt C0 = 4 pF — the datasheet form.
+     ================================================================ */
+  const BD_XT = { fs: 16.0, C1: 0.016, C0: 4, CLref: 16, stray: 4, tpd: 6.25, N: 5 };
+  const bdCL = cg => cg / 2 + BD_XT.stray;
+  const bdPullPpm = CL => (BD_XT.C1 / 2) * (1 / (BD_XT.C0 + CL) - 1 / (BD_XT.C0 + BD_XT.CLref)) * 1e6;
+  const bdXtalMHz = cg => BD_XT.fs * (1 + bdPullPpm(bdCL(cg)) / 1e6);
+  const bdRingMHz = driftPct => 1000 / (2 * BD_XT.N * BD_XT.tpd * (1 + driftPct / 100));
+  const bdRingPpm = driftPct => (bdRingMHz(driftPct) - BD_XT.fs) / BD_XT.fs * 1e6;
+  function bdPierceVerify() {
+    const caps = [12, 18, 22, 24, 33, 47];
+    const expCL = [10, 13, 15, 16, 20.5, 27.5];
+    const expPpm = [171.43, 70.59, 21.05, 0, -73.47, -146.03];
+    const clOk = caps.every((cg, i) => Math.abs(bdCL(cg) - expCL[i]) < 1e-9);
+    const ppmOk = caps.every((cg, i) => Math.abs(bdPullPpm(bdCL(cg)) - expPpm[i]) < 0.01);
+    const ringOk = Math.abs(bdRingMHz(0) - 16) < 1e-9 && Math.abs(bdRingMHz(30) - 12.3077) < 0.001 && Math.abs(bdRingMHz(-30) - 22.8571) < 0.001;
+    const edgesOk = Math.floor(bdXtalMHz(24) * 10) === 160 && Math.floor(bdRingMHz(30) * 10) === 123 && Math.floor(bdRingMHz(-30) * 10) === 228;
+    const worstRing = Math.max(Math.abs(bdRingPpm(30)), Math.abs(bdRingPpm(-30)));
+    const worstPull = Math.max.apply(null, caps.map(cg => Math.abs(bdPullPpm(bdCL(cg)))));
+    const ratioPull = worstRing / worstPull, ratioTemp = worstRing / (worstPull + 20);
+    return { caps, clOk, ppmOk, ringOk, edgesOk, worstRing, worstPull, ratioPull, ratioTemp,
+      pass: clOk && ppmOk && ringOk && edgesOk && ratioPull > 2400 && ratioTemp > 2000 };
+  }
+  const BD_PC_V = bdPierceVerify();
+  window.__pierceOsc = { CL: bdCL, pullPpm: bdPullPpm, xtalMHz: bdXtalMHz, ringMHz: bdRingMHz, ringPpm: bdRingPpm, verify: bdPierceVerify, xtal: BD_XT };
+
+  /* ================================================================
+     CARD — Pierce oscillator, after opampCard.
+     ================================================================ */
+  const pc = { cg: 24, drift: 0, playing: false, timer: null, phase: 0, answered: false };
+  const pcSec = document.createElement("section");
+  pcSec.className = "card stage-card"; pcSec.id = "pierceCard"; pcSec.style.marginTop = "16px";
+  pcSec.innerHTML =
+    '<span class="stage-tag">Logic & Circuits · Clock sources</span>' +
+    "<h2>Crystal oscillator — the Pierce circuit, and why the clock is quartz</h2>" +
+    '<p class="what">Every counter and state machine on this site ticks to a clock it never questions. Where does the clock come from? The cheapest source is a <b>ring oscillator</b>: an odd number of inverters in a loop, each chasing its own tail, with period <b>2 × N × t<sub>pd</sub></b> — nothing sets the frequency except gate delay, and gate delay moves with supply voltage and temperature. The source real boards use instead is the <b>Pierce oscillator</b>: one unbuffered inverter, a quartz crystal in its feedback path, and two load capacitors to ground. The crystal is a mechanical resonator — a sliver of quartz vibrating at a frequency fixed by its cut — and the inverter merely keeps it ringing. The capacitors matter, but gently: they <i>pull</i> the frequency by parts per million, along a law you can compute. Set the ring and the crystal side by side at 16 MHz, then mistreat both: drag the ring\'s delays ±30% (a warm chip, a sagging supply) and fit the crystal the wrong load capacitors, and read which clock you would rather count with. This is the circuit inside the 16 MHz clock of the Arduino boards in the projects.</p>' +
+    '<div class="bdx-diagrams">' +
+    '<figure><svg viewBox="0 0 320 190" role="img" aria-label="Pierce oscillator schematic: one inverter, a crystal in the feedback path, two load capacitors to ground">' +
+    '<line x1="60" y1="95" x2="105" y2="95" stroke="var(--ink)" stroke-width="1.5"/><circle cx="60" cy="95" r="3" fill="var(--ink)"/>' +
+    '<polygon points="105,65 105,125 165,95" fill="none" stroke="var(--ink)" stroke-width="1.5"/>' +
+    '<line x1="165" y1="95" x2="225" y2="95" stroke="var(--ink)" stroke-width="1.5"/><circle cx="225" cy="95" r="3" fill="var(--ink)"/>' +
+    '<line x1="225" y1="95" x2="225" y2="38" stroke="var(--ink)" stroke-width="1.5"/><line x1="225" y1="38" x2="60" y2="38" stroke="var(--ink)" stroke-width="1.5"/><line x1="60" y1="38" x2="60" y2="95" stroke="var(--ink)" stroke-width="1.5"/>' +
+    '<rect x="122" y="28" width="36" height="20" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.5"/><line x1="133" y1="28" x2="133" y2="48" stroke="var(--ink)" stroke-width="1.5"/><line x1="147" y1="28" x2="147" y2="48" stroke="var(--ink)" stroke-width="1.5"/>' +
+    '<line x1="60" y1="95" x2="60" y2="150" stroke="var(--ink)" stroke-width="1.5"/><line x1="46" y1="150" x2="74" y2="150" stroke="var(--ink)" stroke-width="2"/><line x1="46" y1="157" x2="74" y2="157" stroke="var(--ink)" stroke-width="2"/><line x1="60" y1="157" x2="60" y2="168" stroke="var(--ink)" stroke-width="1.5"/><line x1="48" y1="168" x2="72" y2="168" stroke="var(--ink)" stroke-width="1.5"/><line x1="52" y1="173" x2="68" y2="173" stroke="var(--ink)" stroke-width="1.5"/><line x1="56" y1="178" x2="64" y2="178" stroke="var(--ink)" stroke-width="1.5"/>' +
+    '<line x1="225" y1="95" x2="225" y2="150" stroke="var(--ink)" stroke-width="1.5"/><line x1="211" y1="150" x2="239" y2="150" stroke="var(--ink)" stroke-width="2"/><line x1="211" y1="157" x2="239" y2="157" stroke="var(--ink)" stroke-width="2"/><line x1="225" y1="157" x2="225" y2="168" stroke="var(--ink)" stroke-width="1.5"/><line x1="213" y1="168" x2="237" y2="168" stroke="var(--ink)" stroke-width="1.5"/><line x1="217" y1="173" x2="233" y2="173" stroke="var(--ink)" stroke-width="1.5"/><line x1="221" y1="178" x2="229" y2="178" stroke="var(--ink)" stroke-width="1.5"/>' +
+    '<text x="140" y="20" font-size="11" fill="var(--ink)" text-anchor="middle">16 MHz crystal</text>' +
+    '<text x="118" y="90" font-size="11" fill="var(--ink)">1</text>' +
+    '<text x="60" y="140" font-size="11" fill="var(--ink)" text-anchor="middle">Cg</text>' +
+    '<text x="225" y="140" font-size="11" fill="var(--ink)" text-anchor="middle">Cg</text>' +
+    '<text x="255" y="99" font-size="11" fill="var(--ink)">out → to the counter</text>' +
+    '<text x="10" y="99" font-size="11" fill="var(--ink)">in</text>' +
+    '</svg><figcaption>The Pierce oscillator: one unbuffered inverter (a 74HCU04 on the bench), the crystal across it, and a load capacitor from each side to ground. The crystal sees the two caps in series: CL = Cg/2, plus a few pF of board stray.</figcaption></figure>' +
+    '<figure><svg viewBox="0 0 320 190" role="img" aria-label="Ring oscillator: five inverters in a loop">' +
+    '<g fill="none" stroke="var(--ink)" stroke-width="1.5">' +
+    '<polygon points="30,80 30,110 58,95"/><polygon points="86,80 86,110 114,95"/><polygon points="142,80 142,110 170,95"/><polygon points="198,80 198,110 226,95"/><polygon points="254,80 254,110 282,95"/>' +
+    '<line x1="58" y1="95" x2="86" y2="95"/><line x1="114" y1="95" x2="142" y2="95"/><line x1="170" y1="95" x2="198" y2="95"/><line x1="226" y1="95" x2="254" y2="95"/>' +
+    '<line x1="282" y1="95" x2="298" y2="95"/><line x1="298" y1="95" x2="298" y2="45"/><line x1="298" y1="45" x2="16" y2="45"/><line x1="16" y1="45" x2="16" y2="95"/><line x1="16" y1="95" x2="30" y2="95"/>' +
+    '</g>' +
+    '<text x="160" y="140" font-size="11" fill="var(--ink)" text-anchor="middle">five inverters in a loop: no stable state, so it oscillates</text>' +
+    '<text x="160" y="158" font-size="11" fill="var(--ink)" text-anchor="middle">period = 2 × 5 × t_pd — the frequency IS the gate delay</text>' +
+    '<text x="160" y="30" font-size="11" fill="var(--ink)" text-anchor="middle">feedback</text>' +
+    '</svg><figcaption>The ring oscillator: five inverters and a wire. Free, instant, and on every chip — and its frequency is whatever the delays happen to be today.</figcaption></figure>' +
+    "</div>" +
+    '<div class="ctrl-label">Crystal load capacitors Cg (both sides, equal)</div>' +
+    '<div class="tool-controls" id="bdP-caps"></div>' +
+    '<div class="tool-controls"><label style="font-size:13px">Ring gate-delay drift (supply &amp; temperature) <input type="range" id="bdP-drift" min="-30" max="30" step="5" value="0" disabled style="vertical-align:middle"> <span class="mono" id="bdP-driftVal">0%</span></label>' +
+    '<button type="button" class="btn primary" id="bdP-play" disabled>Play the scope ▸</button></div>' +
+    '<div style="border:1px solid var(--border);border-radius:6px;padding:6px;margin:8px 0"><canvas class="bdx-canvas" id="bdP-canvas" width="920" height="220" role="img" aria-label="Scope: crystal waveform above, ring waveform below, over 1.25 microseconds"></canvas></div>' +
+    '<div class="seq-state" id="bdP-state" style="margin-top:6px"></div>' +
+    '<div class="ac-trace" id="bdP-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bdP-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bdP-q"></span><span id="bdP-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bdP-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bdP-newq">New question</button>' +
+    '<button type="button" class="btn" data-bdplink="schmitt">The clean edge this clock feeds — Schmitt trigger →</button>' +
+    '<button type="button" class="btn" data-bdplink="555">The other bench oscillator — 555 astable →</button></div>' +
+    '<p class="adv-only" style="font-size:12.5px;color:var(--muted)">Formal view: a crystal is modelled near resonance as a motional series arm (inductance, capacitance C1, resistance) in parallel with the electrode capacitance C0. It can oscillate at its series resonance or, as in the Pierce, slightly above it, where the arm looks inductive and resonates with the load: the pulling law df/f = (C1/2) × (1/(C0 + CL) − 1/(C0 + CL<sub>ref</sub>)) is that resonance condition linearised, and its smallness is the point — C1 is femtofarads against picofarads of load, so the whole adjustment range of the circuit is a few hundred ppm. An AT-cut crystal\'s own temperature drift is a shallow parabola, tens of ppm across the industrial range. A ring oscillator has no such anchor: its period is a sum of gate delays, each a strong function of supply and temperature, so percent-level wander is not a defect of a particular ring but the definition of the part. That is why a microcontroller offers both: the ring (or an RC oscillator) for free, immediately, and a crystal pin pair for when the UART baud rate or the USB clock must actually be right.</p>';
+  const oaElBD = $BD("opampCard");
+  if (oaElBD && oaElBD.parentNode) oaElBD.parentNode.insertBefore(pcSec, oaElBD.nextSibling);
+  else { const cv2 = $BD("circuitsView"); if (cv2) cv2.appendChild(pcSec); }
+  pcSec.querySelector("[data-bdplink='schmitt']").addEventListener("click", () => { if (!clickMenuKeyBD("schmitt-trigger")) jumpBD("pierceCard"); });
+  pcSec.querySelector("[data-bdplink='555']").addEventListener("click", () => { if (!clickMenuKeyBD("ux-555")) jumpBD("pierceCard"); });
+  const BD_CAPS = [12, 18, 22, 24, 33, 47];
+  const capsHost = pcSec.querySelector("#bdP-caps");
+  BD_CAPS.forEach(cg => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn" + (cg === pc.cg ? " primary" : "");
+    b.textContent = cg + " pF" + (cg === 24 ? " (rated CL)" : ""); b.disabled = true; b.dataset.cg = cg;
+    b.addEventListener("click", () => { pc.cg = cg; capsHost.querySelectorAll("button").forEach(x => x.classList.toggle("primary", +x.dataset.cg === cg)); pcRender(); });
+    capsHost.appendChild(b);
+  });
+  function pcStop() { if (pc.timer) { clearInterval(pc.timer); pc.timer = null; } pc.playing = false; pcSec.querySelector("#bdP-play").textContent = "Play the scope ▸"; }
+  function pcDraw() {
+    const cv = pcSec.querySelector("#bdP-canvas"); if (!cv || !cv.clientWidth) return;
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220;
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+    const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cs = getComputedStyle(document.documentElement);
+    const colGrid = cs.getPropertyValue("--canvas-grid").trim() || "#888", colX = cs.getPropertyValue("--canvas-trace").trim() || "#2563eb",
+      colR = cs.getPropertyValue("--canvas-second").trim() || "#888", colText = cs.getPropertyValue("--muted").trim() || "#666";
+    const WIN = 1250; /* ns */
+    const tX = 1000 / bdXtalMHz(pc.cg), tR = 1000 / bdRingMHz(pc.drift);
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = "11px sans-serif"; ctx.fillStyle = colText;
+    ctx.strokeStyle = colGrid; ctx.lineWidth = 1;
+    for (let g = 0; g <= 10; g++) { const x = W * g / 10; ctx.beginPath(); ctx.moveTo(x, 18); ctx.lineTo(x, H - 16); ctx.stroke(); ctx.fillText((g * WIN / 10) + "", x + 2, H - 4); }
+    ctx.fillText("ns →", W - 34, H - 4);
+    function wave(T, yBase, amp, style, label) {
+      ctx.strokeStyle = style; ctx.lineWidth = 1.6; ctx.beginPath();
+      const steps = Math.floor(W);
+      for (let px = 0; px <= steps; px++) {
+        const time = px / W * WIN + pc.phase;
+        const high = Math.floor(time / (T / 2)) % 2 === 0;
+        const y = yBase - (high ? amp : -amp);
+        if (px === 0) ctx.moveTo(px, y); else { ctx.lineTo(px, y); }
+      }
+      ctx.stroke();
+      ctx.fillStyle = colText; ctx.fillText(label, 6, yBase - amp - 6); ctx.fillStyle = colText;
+    }
+    wave(tX, 62, 30, colX, "crystal — " + bdXtalMHz(pc.cg).toFixed(6) + " MHz (period " + tX.toFixed(2) + " ns)");
+    wave(tR, 168, 30, colR, "ring — " + bdRingMHz(pc.drift).toFixed(3) + " MHz (period " + tR.toFixed(2) + " ns) at " + (pc.drift >= 0 ? "+" : "") + pc.drift + "% delay");
+  }
+  function pcRender() {
+    const cl = bdCL(pc.cg), ppm = bdPullPpm(cl), fx = bdXtalMHz(pc.cg), fr = bdRingMHz(pc.drift), pr = bdRingPpm(pc.drift);
+    pcSec.querySelector("#bdP-driftVal").textContent = (pc.drift >= 0 ? "+" : "") + pc.drift + "%";
+    const host = pcSec.querySelector("#bdP-state"); host.innerHTML = "";
+    const cells = [
+      [cl + " pF", "load the crystal sees (Cg/2 + 4 pF stray)", pc.cg === 24],
+      [fx.toFixed(6) + " MHz", "crystal frequency", false],
+      [(ppm >= 0 ? "+" : "") + ppm.toFixed(1) + " ppm", "crystal error — pulling only", Math.abs(ppm) > 100],
+      [fr.toFixed(3) + " MHz", "ring frequency at this drift", Math.abs(pr) > 100000],
+      [(pr >= 0 ? "+" : "") + Math.round(pr).toLocaleString("en-US") + " ppm", "ring error", Math.abs(pr) > 100000],
+      ["160 vs " + Math.floor(fr * 10), "edges in a 10 µs gate: crystal vs ring", false]
+    ];
+    cells.forEach(([v, role, on]) => {
+      const dv = document.createElement("div"); dv.className = "seq-cell" + (on ? " one" : "");
+      dv.innerHTML = "<b>" + v + '</b><span class="ry-role">' + role + "</span>"; host.appendChild(dv);
+    });
+    pcSec.querySelector("#bdP-trace").textContent = pc.cg === 24 && pc.drift === 0
+      ? "Both sources sit at 16 MHz — on paper. Now mistreat them: fit the crystal 12 pF caps, or drag the ring's delays, and watch which readout moves by kilohertz and which by megahertz. Play the scope with the ring drifted and the two traces walk through each other: that walking is a counter disagreeing with itself."
+      : "Crystal: " + fx.toFixed(6) + " MHz (" + (ppm >= 0 ? "+" : "") + ppm.toFixed(1) + " ppm — the wrong caps cost it " + Math.abs(Math.round(ppm * 16)) + " Hz). Ring: " + fr.toFixed(3) + " MHz (" + (pr >= 0 ? "+" : "") + Math.round(pr).toLocaleString("en-US") + " ppm). A UART framed on the ring's clock at this drift would sample the wrong bits; the crystal's error is below one hundredth of a bit period.";
+    pcDraw();
+  }
+  pcSec.querySelector("#bdP-drift").addEventListener("input", e => { pc.drift = +e.target.value; pcRender(); });
+  pcSec.querySelector("#bdP-play").addEventListener("click", () => {
+    if (pc.playing) { pcStop(); return; }
+    pc.playing = true; pcSec.querySelector("#bdP-play").textContent = "Pause the scope ❚❚";
+    pc.timer = setInterval(() => { pc.phase += 5; pcDraw(); }, 50);
+  });
+  pcSec.querySelector("#bdP-verify").textContent = "Self-test at load: the load law gives CL = 10, 13, 15, 16, 20.5, 27.5 pF for the six cap choices and pulls of +171.4, +70.6, +21.1, 0, −73.5, −146.0 ppm; the ring reads 16.000 MHz at zero drift, 12.308 at +30% and 22.857 at −30%; a 10 µs gate counts 160 crystal edges against 123 and 228; the ring's worst error is 2,500× the crystal's worst pulling error (over 2,000× even after charging the crystal ±20 ppm of temperature drift). All " + (BD_PC_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__pierceCheck).";
+  const bdPcQs = [
+    { q: "Predict first: the crystal is rated at CL = 16 pF, reached with two 24 pF caps. A student fits 12 pF caps instead, so CL = 10 pF. What happens to the 16 MHz clock?", opts: ["It runs fast, by about 171 ppm — roughly 2.7 kHz high", "It runs slow, by about 171 ppm", "Nothing — the capacitors set the amplitude, not the frequency", "It stops oscillating — a crystal only runs at exactly its rated load"], a: 0,
+      why: "Less load capacitance moves the Pierce resonance up: the pulling law gives +171 ppm at CL = 10 pF, about +2.7 kHz on 16 MHz. Notice the size of the mistake: the wrong capacitors — a real bench error — cost parts per million, because the frequency belongs to the quartz and the caps only trim it." },
+    { q: "Predict first: the board warms up and every gate delay in the ring grows by 30%. Its 16 MHz becomes…", opts: ["About 12.3 MHz — the period is ten gate delays, so the frequency divides by 1.3", "11.2 MHz — 30% straight off 16", "16 MHz — an oscillator holds its frequency once running", "20.8 MHz — longer delays, faster clock"], a: 0,
+      why: "The period is 2 × 5 × t_pd: scale every delay by 1.3 and the period scales by 1.3, so the frequency divides by 1.3 — 16 / 1.3 = 12.3 MHz, a −23% error, or −230,769 ppm. The 11.2 MHz answer multiplies the frequency by 0.7, which would be right for the period, not for its reciprocal." }
+  ];
+  let bdPcQi = 0;
+  function askBdPcQ() {
+    const Q = bdPcQs[bdPcQi % bdPcQs.length];
+    pcSec.querySelector("#bdP-q").textContent = Q.q;
+    optBtnsBD(pcSec.querySelector("#bdP-opts"), Q.opts, (i, btn) => {
+      sayBD(pcSec.querySelector("#bdP-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!pc.answered) { pc.answered = true; capsHost.querySelectorAll("button").forEach(x => x.disabled = false); pcSec.querySelector("#bdP-drift").disabled = false; pcSec.querySelector("#bdP-play").disabled = false; }
+      pcSec.querySelector("#bdP-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  pcSec.querySelector("#bdP-newq").addEventListener("click", () => { bdPcQi++; askBdPcQ(); });
+  askBdPcQ();
+  pcRender();
+
+  /* ================================================================
+     3) IEEE 754 SPECIAL VALUES — the model. Operands and results
+     are 32-bit patterns; values move through a DataView, and the
+     arithmetic is the machine's own (double compute, fround
+     back — the same standard the steppers verify against).
+     Classification reads the fields directly.
+     ================================================================ */
+  const BD_DV = new DataView(new ArrayBuffer(4));
+  const bdF32Val = b => { BD_DV.setUint32(0, b >>> 0); return BD_DV.getFloat32(0); };
+  const bdF32Bits = v => { BD_DV.setFloat32(0, v); return BD_DV.getUint32(0); };
+  function bdFpClass(b) { const e = (b >>> 23) & 0xFF, f = b & 0x7FFFFF; if (e === 0xFF) return f ? "NaN" : "infinity"; if (e === 0) return f ? "subnormal" : "zero"; return "normal"; }
+  function bdFpFields(b) { return { sign: (b >>> 31) & 1, exp: (b >>> 23) & 0xFF, frac: b & 0x7FFFFF }; }
+  function bdFpCompute(aB, op, bB) { const a = bdF32Val(aB), b = bdF32Val(bB); const r = op === "add" ? a + b : op === "sub" ? a - b : op === "mul" ? a * b : a / b; return bdF32Bits(Math.fround(r)); }
+  const BD_FP_CASES = [
+    { op: "div", sym: "÷", a: 0x3F800000, b: 0x00000000, exp: 0x7F800000, name: "1.0 ÷ +0", rule: "Nonzero ÷ zero is not a crash in IEEE 754 — it is an infinity", text: "A nonzero number divided by zero has a perfectly defined limit, so the standard defines the result: an infinity whose sign is the XOR of the operand signs. The divide-by-zero flag is raised, and the computation continues with ∞ — a program that divides by a measured zero gets a huge downstream answer, not an exception." },
+    { op: "div", sym: "÷", a: 0x3F800000, b: 0x80000000, exp: 0xFF800000, name: "1.0 ÷ −0", rule: "Zero has a sign, and the sign reaches the result", text: "The divisor's pattern is all zeros except the sign bit: −0. Zero is a full citizen of the format, sign included, and the sign rule (XOR of the signs) turns the quotient into −∞. This is why the format keeps signed zero: 1/x distinguishes the side from which a singularity was approached." },
+    { op: "div", sym: "÷", a: 0x00000000, b: 0x00000000, exp: "NaN", name: "0.0 ÷ 0.0", rule: "0 ÷ 0 is the invalid operation — a quiet NaN", text: "Zero divided by zero has no limit and no sign to rescue it: the standard's answer is a quiet NaN, and the invalid-operation flag is raised. Any exponent-255 pattern with a nonzero fraction is a NaN; the exact payload is not standardised, so this card checks the class, not the bits." },
+    { op: "sub", sym: "−", a: 0x7F800000, b: 0x7F800000, exp: "NaN", name: "∞ − ∞", rule: "∞ − ∞ is invalid — not zero", text: "Infinity is not a large number that cancels; it is unbounded magnitude, and the difference of two unbounded magnitudes is undefined. The standard returns a quiet NaN rather than the tempting 0 — the same treatment as ∞ ÷ ∞ and √−1." },
+    { op: "mul", sym: "×", a: 0x00000000, b: 0x7F800000, exp: "NaN", name: "0 × ∞", rule: "0 × ∞ is invalid — a quiet NaN", text: "One operand says 'nothing', the other 'without bound'; the product could be argued to anything, so the standard argues it to NaN. Together with 0/0 and ∞ − ∞, this is the trio of invalid operations every student should be able to recite." },
+    { op: "add", sym: "+", a: 0x7FC00000, b: 0x3F800000, exp: "NaN", name: "NaN + 1.0", rule: "A NaN in, a NaN out — NaNs propagate", text: "Feed a quiet NaN into any operation and the result is a quiet NaN: contamination spreads through a whole computation instead of stopping at the first bad value, which is the design intent — the final result announces that something upstream failed. The payload may change on the way through (here it happens to survive); only the class is guaranteed." },
+    { op: "mul", sym: "×", a: 0x00000001, b: 0x3F000000, exp: 0x00000000, name: "smallest subnormal × 0.5", rule: "The tie at the very bottom rounds to even — to zero", text: "The smallest subnormal is 2^−149. Halved, the exact answer is 2^−150 — exactly halfway between +0 and the smallest subnormal. Round-to-nearest-even breaks the tie toward the even neighbour, and 0 is even: a nonzero input produces exactly zero, with the underflow and inexact flags raised. The format does not extend downward to meet it; subnormals end at 2^−149." },
+    { op: "add", sym: "+", a: 0x00000001, b: 0x00000001, exp: 0x00000002, name: "smallest subnormal + itself", rule: "Subnormal arithmetic is exact — 1 + 1 = 2, in units of 2^−149", text: "With the exponent field at zero, the significand is just the fraction with no hidden bit, so subnormals are a fixed-point ladder with rung 2^−149. Adding the smallest rung to itself lands exactly on the second rung: no rounding, no flags, no drama — the drama was all spent on having rungs this small at all." },
+    { op: "add", sym: "+", a: 0x007FFFFF, b: 0x00000001, exp: 0x00800000, name: "largest subnormal + smallest subnormal", rule: "One more rung carries into the exponent — the smallest normal", text: "The largest subnormal (all 23 fraction bits set, value just under 2^−126) plus one unit of 2^−149 carries out of the fraction field and into the exponent: the result is the smallest normal, 2^−126 exactly. No gap, no special case at the boundary — that seamlessness is the entire reason subnormals exist, and it buys the property that x − y = 0 exactly when x = y." },
+    { op: "mul", sym: "×", a: 0x00800000, b: 0x3F000000, exp: 0x00400000, name: "smallest normal × 0.5", rule: "Gradual underflow — precision drains one bit at a time", text: "Halving the smallest normal gives 2^−127, which no normal pattern encodes (the exponent cannot go below 1 with a hidden bit). The subnormal encoding catches it: exponent 0, fraction 0x400000 — exact, with half the significand bits now leading zeros. Each further halving spends one more bit of precision instead of falling off a cliff to zero: gradual underflow." },
+    { op: "add", sym: "+", a: 0x3F800000, b: 0x00000001, exp: 0x3F800000, name: "1.0 + smallest subnormal", rule: "Absorption — far below half an ulp, the addend vanishes", text: "The ulp of 1.0 is 2^−23, so half an ulp is 2^−24. The addend is 2^−149 — 125 powers of two below the rounding threshold. The exact sum is real but unrepresentable, and it rounds back to exactly 1.0: the small number is absorbed without a trace, the same effect that makes adding 1 to a huge accumulator in a loop silently stop working." },
+    { op: "mul", sym: "×", a: 0x7F7FFFFF, b: 0x40000000, exp: 0x7F800000, name: "largest float × 2", rule: "Overflow rounds to infinity — the format does not saturate", text: "The exact product, about 6.8e38, exceeds the largest finite float (3.4028235e38). Round-to-nearest has no finite neighbour to choose, so overflow returns an infinity of the correct sign and raises the overflow flag — it does not clamp to the largest float, a choice that makes runaway computations announce themselves as ∞ and then, usually, as NaN." }
+  ];
+  function bdFpVerify() {
+    let casesOk = true;
+    BD_FP_CASES.forEach(c => { const got = bdFpCompute(c.a, c.op, c.b); if (c.exp === "NaN") { if (bdFpClass(got) !== "NaN") casesOk = false; } else if (got !== c.exp) casesOk = false; });
+    let seed = 987654321, rtOk = true, rtN = 0;
+    for (let i = 0; i < 2000; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; const b = (seed * 2654435761) >>> 0; if (bdFpClass(b) === "NaN") continue; rtN++; if (bdF32Bits(bdF32Val(b)) !== b) { rtOk = false; break; } }
+    let clsOk = true;
+    [0, 1].forEach(sg => [0, 1, 127, 254, 255].forEach(e => [0, 1, 0x400000, 0x7FFFFF].forEach(f => {
+      const b = ((sg << 31) | (e << 23) | f) >>> 0, v = bdF32Val(b);
+      const byVal = Number.isNaN(v) ? "NaN" : !Number.isFinite(v) ? "infinity" : v === 0 ? "zero" : Math.abs(v) < Math.pow(2, -126) ? "subnormal" : "normal";
+      if (bdFpClass(b) !== byVal) clsOk = false;
+    })));
+    return { casesOk, rtOk, rtN, clsOk, pass: casesOk && rtOk && clsOk };
+  }
+  const BD_FP_V = bdFpVerify();
+  window.__fpSpecial = { fromBits: bdF32Val, bits: bdF32Bits, classify: bdFpClass, fields: bdFpFields, compute: bdFpCompute, cases: BD_FP_CASES, verify: bdFpVerify };
+
+  /* ================================================================
+     CARD — special values, after fpDivCard.
+     ================================================================ */
+  const fs2 = { idx: 0, stage: 0, answered: false };
+  const fsSec = document.createElement("section");
+  fsSec.className = "card stage-card"; fsSec.id = "fpSpecialCard"; fsSec.style.marginTop = "16px";
+  fsSec.innerHTML =
+    "<h2>Special values — IEEE 754 at the edges</h2>" +
+    '<p class="what">The addition, multiplication and division steppers all worked ordinary numbers — nonzero, finite, normal. The standard spends a surprising share of its rules on the numbers that are none of those: <b>signed zero</b> (the sign bit survives even when everything else is 0), <b>subnormals</b> (exponent field 0, no hidden bit, values down to 2<sup>−149</sup>), <b>infinities</b> (exponent all ones, fraction 0) and <b>NaNs</b> (exponent all ones, fraction anything else). Pick one of the twelve edge cases and work it in three steps: classify the operands from their fields, name the rule that fires, and read the result\'s fields. Every result is computed by this page and checked at load against hand-derived patterns — for the NaN cases, against the class, since a NaN\'s payload is the one thing the standard deliberately does not fix.</p>' +
+    '<div class="tool-controls"><label>Edge case <select id="bdF-sel" class="rx-sel" disabled>' +
+    BD_FP_CASES.map((c, i) => '<option value="' + i + '">' + c.name + "</option>").join("") +
+    '</select></label><button type="button" class="btn primary" id="bdF-step" disabled>Step ▸</button><button type="button" class="btn" id="bdF-reset">Reset the case</button></div>' +
+    '<div id="bdF-steps"></div>' +
+    '<div class="decimal-line" id="bdF-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bdF-q"></span><span id="bdF-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bdF-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bdF-newq">New question</button>' +
+    '<button type="button" class="btn" data-bdflink="add">The addition stepper →</button>' +
+    '<button type="button" class="btn" data-bdflink="mul">The multiplication stepper →</button>' +
+    '<button type="button" class="btn" data-bdflink="div">The division stepper →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the four special classes are not extra values bolted onto the format; they are what the field encodings already say when read literally — exponent 0 with the hidden bit withdrawn gives the subnormal ladder (and with it, gradual underflow and the theorem that x − y = 0 if and only if x = y, which flush-to-zero arithmetic breaks), exponent all-ones splits into infinity (fraction 0) and NaN (fraction nonzero, quiet when the top fraction bit is set). The five exception flags — invalid, divide-by-zero, overflow, underflow, inexact — are raised silently by default: they record that an edge rule fired without trapping, which is why a long simulation can end in NaN with the cause twelve operations upstream. Signed zero completes the design: it makes 1/x continuous in sign through the singularity and gives branch cuts a side to live on. Nothing on this card is an error state; it is the standard finishing its sentences.</p>';
+  const fdElBD = $BD("fpDivCard");
+  if (fdElBD && fdElBD.parentNode) fdElBD.parentNode.insertBefore(fsSec, fdElBD.nextSibling);
+  else { const cv3 = $BD("circuitsView"); if (cv3) cv3.appendChild(fsSec); }
+  fsSec.querySelector("[data-bdflink='add']").addEventListener("click", () => { if (!clickMenuKeyBD("arch-fpadd")) jumpBD("fpSpecialCard"); });
+  fsSec.querySelector("[data-bdflink='mul']").addEventListener("click", () => { if (!clickMenuKeyBD("fp-mul")) jumpBD("fpSpecialCard"); });
+  fsSec.querySelector("[data-bdflink='div']").addEventListener("click", () => { if (!clickMenuKeyBD("fp-div")) jumpBD("fpSpecialCard"); });
+  function bdFpBitsStr(b) { const f = bdFpFields(b); return f.sign + " " + ("00000000" + f.exp.toString(2)).slice(-8) + " " + ("00000000000000000000000" + f.frac.toString(2)).slice(-23); }
+  function bdFpValStr(b) {
+    const cls = bdFpClass(b), f = bdFpFields(b), v = bdF32Val(b);
+    if (cls === "zero") return (f.sign ? "−0" : "+0");
+    if (cls === "infinity") return (f.sign ? "−∞" : "+∞");
+    if (cls === "NaN") return "NaN";
+    if (b === 0x00000001) return "2^−149 ≈ 1.4013e−45";
+    if (b === 0x00000002) return "2^−148 ≈ 2.8026e−45";
+    if (b === 0x007FFFFF) return "≈ 1.1754942e−38 (just under 2^−126)";
+    if (b === 0x00800000) return "2^−126 ≈ 1.1754944e−38";
+    if (b === 0x00400000) return "2^−127 ≈ 5.8775e−39";
+    if (b === 0x7F7FFFFF) return "≈ 3.4028235e38";
+    return String(Math.abs(v) >= 1e7 || (Math.abs(v) < 1e-3 && v !== 0) ? v.toExponential(4) : v);
+  }
+  function bdFpRow(label, b, isResult) {
+    const f = bdFpFields(b), cls = bdFpClass(b);
+    return '<tr><td class="bdx-l"><b>' + label + '</b></td><td>' + hxBD(b, 8) + '</td><td style="font-size:11px">' + bdFpBitsStr(b) + '</td><td>' + f.sign + '</td><td>' + f.exp + (f.exp === 255 ? " (all ones)" : f.exp === 0 ? " (zero)" : "") + '</td><td>' + hxBD(f.frac, 6).slice(2) + '</td><td class="' + (cls === "NaN" || cls === "infinity" ? "bdx-bad" : cls === "subnormal" || cls === "zero" ? "" : "bdx-good") + '">' + cls + '</td><td class="bdx-l">' + bdFpValStr(b) + "</td></tr>";
+  }
+  function fsRender() {
+    const c = BD_FP_CASES[fs2.idx];
+    const res = bdFpCompute(c.a, c.op, c.b);
+    let h = "";
+    if (fs2.stage >= 1) {
+      h += '<div class="ctrl-label" style="margin-top:10px">Step 1 — classify the operands from their fields</div>' +
+        '<div style="overflow-x:auto"><table class="bdx-table"><tr><th>Operand</th><th>Bits</th><th>sign | exponent | fraction</th><th>S</th><th>Exp</th><th>Fraction</th><th>Class</th><th>Value</th></tr>' +
+        bdFpRow("A", c.a, false) + bdFpRow("B", c.b, false) + "</table></div>";
+    }
+    if (fs2.stage >= 2) {
+      h += '<div class="ctrl-label" style="margin-top:10px">Step 2 — the rule that fires</div>' +
+        '<p class="what" style="margin:4px 0"><b>' + c.rule + '.</b> ' + c.text + "</p>";
+    }
+    if (fs2.stage >= 3) {
+      h += '<div class="ctrl-label" style="margin-top:10px">Step 3 — the result</div>' +
+        '<div style="overflow-x:auto"><table class="bdx-table"><tr><th>Result</th><th>Bits</th><th>sign | exponent | fraction</th><th>S</th><th>Exp</th><th>Fraction</th><th>Class</th><th>Value</th></tr>' +
+        bdFpRow("A " + c.sym + " B", res, true) + "</table></div>" +
+        '<p class="what" style="margin:4px 0">' + (bdFpClass(res) === "NaN" ? "The machine produced " + hxBD(res, 8) + " on this engine. Only the class is standardised — exponent 255, nonzero fraction — so the self-test checks the class, and another machine may legitimately produce a different NaN payload." : "Result pattern " + hxBD(res, 8) + ", class " + bdFpClass(res) + " — matching the hand-derived pattern the load self-test checks.") + "</p>";
+    }
+    if (fs2.stage === 0) h = '<p class="what" style="margin:8px 0">Loaded paused: the case is selected above. Step once to classify the operands from their fields, again for the rule, and a third time for the result.</p>';
+    fsSec.querySelector("#bdF-steps").innerHTML = h;
+    fsSec.querySelector("#bdF-step").textContent = fs2.stage >= 3 ? "All three steps shown" : "Step ▸ (" + (fs2.stage + 1) + " of 3)";
+    fsSec.querySelector("#bdF-step").disabled = !fs2.answered || fs2.stage >= 3;
+  }
+  fsSec.querySelector("#bdF-sel").addEventListener("change", e => { fs2.idx = +e.target.value; fs2.stage = 0; fsRender(); });
+  fsSec.querySelector("#bdF-step").addEventListener("click", () => { if (fs2.stage < 3) fs2.stage++; fsRender(); });
+  fsSec.querySelector("#bdF-reset").addEventListener("click", () => { fs2.stage = 0; fsRender(); });
+  fsSec.querySelector("#bdF-verify").textContent = "Self-test at load: all twelve cases computed by the page match the hand-derived patterns (the four NaN cases by class, payload unstandardised); the decoder round-trips " + BD_FP_V.rtN + " seeded non-NaN patterns bit-exactly and its classification agrees with the values on all 40 sign/exponent/fraction corner combinations. All " + (BD_FP_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__fpSpecialCheck).";
+  const bdFpQs = [
+    { q: "Predict first: in float32, what is 1.0 ÷ −0.0?", opts: ["−∞ — zero carries a sign, and the sign reaches the quotient", "+∞ — a zero is a zero; signs need magnitude", "NaN — division by zero is always the invalid operation", "−1.0 — the sign applies but the magnitude stays ordinary"], a: 0,
+      why: "The divisor is the pattern 0x80000000: magnitude zero, sign 1. The result's sign is the XOR of the signs, so the defined nonzero-over-zero infinity comes out negative. Only 0 ÷ 0 is invalid; a nonzero numerator over either zero is an infinity wearing the XOR sign." },
+    { q: "Predict first: the smallest subnormal, 2^−149, is multiplied by 0.5. The exact product, 2^−150, lies exactly halfway between +0 and the smallest subnormal. What does the machine return?", opts: ["+0 — the tie goes to the even neighbour, and zero is even", "The smallest subnormal — ties round away from zero", "NaN — results below the smallest subnormal are forbidden", "2^−150 exactly — the subnormal ladder extends as far as needed"], a: 0,
+      why: "Round-to-nearest-even does not care that the candidates are 0 and the tiniest rung: halfway cases go to the candidate whose last bit is 0, and that is +0. The underflow and inexact flags are raised, but the stored answer is exactly zero — gradual underflow's last step is a rounding decision, not a cliff." }
+  ];
+  let bdFpQi = 0;
+  function askBdFpQ() {
+    const Q = bdFpQs[bdFpQi % bdFpQs.length];
+    fsSec.querySelector("#bdF-q").textContent = Q.q;
+    optBtnsBD(fsSec.querySelector("#bdF-opts"), Q.opts, (i, btn) => {
+      sayBD(fsSec.querySelector("#bdF-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!fs2.answered) { fs2.answered = true; fsSec.querySelector("#bdF-sel").disabled = false; fsRender(); }
+      fsSec.querySelector("#bdF-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  fsSec.querySelector("#bdF-newq").addEventListener("click", () => { bdFpQi++; askBdFpQ(); });
+  askBdFpQ();
+  fsRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBD(groupName, afterKey, spec) {
+    const list = $BD("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BD("menuPanel"); if (p) p.hidden = true; const mb = $BD("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBD("Operating Systems", "priority-inversion", {
+    key: "readers-writers", label: "Readers–writers — the writer who never gets in",
+    hint: "One writer, an endless stream of readers: under reader-preference the writer waits 14 ticks and the wait is unbounded; under writer-preference it waits 4 and the readers pay 12 between them",
+    search: "readers writers problem synchronisation semaphore readcount wrt starvation reader preference writer preference fairness bounded waiting shared database read write lock operating systems simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpBD("rwCard"); }
+  });
+  addMenuItemBD("Logic & Circuits", "op-amp", {
+    key: "pierce-oscillator", label: "Crystal oscillator — the Pierce circuit, and why the clock is quartz",
+    hint: "A ring of five inverters against a crystal in a Pierce circuit, both at 16 MHz: drag the gate delays ±30% and fit the wrong load caps, and read the errors in ppm — megahertz against kilohertz",
+    search: "crystal oscillator pierce inverter load capacitance pulling ppm ring oscillator gate delay propagation clock source quartz 74hcu04 arduino 16 mhz stability simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBD("pierceCard"); }
+  });
+  addMenuItemBD("Logic & Circuits", "fp-div", {
+    key: "fp-special", label: "Special values — IEEE 754 at the edges",
+    hint: "The cases the float steppers never worked: 1 over minus zero, zero times infinity, the smallest subnormal halved to a tie, and the largest subnormal plus one unit becoming the smallest normal",
+    search: "ieee 754 special values subnormal denormal infinity nan signed zero gradual underflow overflow invalid operation round to nearest even quiet nan floating point edge cases simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBD("fpSpecialCard"); }
+  });
+  (function rebuildCountsBD() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBD = { total, counts };
+  })();
+  try {
+    window.__readersWritersCheck = BD_RW_V;
+    window.__pierceCheck = BD_PC_V;
+    window.__fpSpecialCheck = BD_FP_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBDSelfTest = {
+    readersWriters: { pass: BD_RW_V.pass, rpWait: BD_RW_V.rp.w1Wait, wpWait: BD_RW_V.wp.w1Wait, rpExtWait: BD_RW_V.rpX.w1Wait, wpExtWait: BD_RW_V.wpX.w1Wait },
+    pierce: { pass: BD_PC_V.pass, clOk: BD_PC_V.clOk, ppmOk: BD_PC_V.ppmOk, ringOk: BD_PC_V.ringOk, edgesOk: BD_PC_V.edgesOk, ratioPull: BD_PC_V.ratioPull, ratioTemp: BD_PC_V.ratioTemp },
+    fpSpecial: { pass: BD_FP_V.pass, casesOk: BD_FP_V.casesOk, rtOk: BD_FP_V.rtOk, rtN: BD_FP_V.rtN, clsOk: BD_FP_V.clsOk },
+    counts: window.__countsBD,
+    pass: BD_RW_V.pass && BD_PC_V.pass && BD_FP_V.pass &&
+      !!$BD("rwCard") && !!$BD("pierceCard") && !!$BD("fpSpecialCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="readers-writers"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="pierce-oscillator"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="fp-special"]')
+  };
+})();
+</script>
