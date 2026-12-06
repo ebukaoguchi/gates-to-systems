@@ -41152,3 +41152,711 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BE — cache prefetching cost, RISC-V calling convention, H-bridge ===== */
+.bex-table{border-collapse:collapse;margin:10px 0;font-size:13px}
+.bex-table td,.bex-table th{border:1px solid var(--border);padding:4px 8px;text-align:center;font-family:ui-monospace,Menlo,monospace}
+.bex-table th{background:var(--surface);font-weight:700;font-family:inherit}
+.bex-table td.bex-bad{color:var(--red);font-weight:700}
+.bex-table td.bex-good{color:var(--green);font-weight:700}
+.bex-table td.bex-l{text-align:left;font-family:inherit}
+.bex-table tr.bex-now td{background:var(--surface);box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.bex-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}
+.bex-chip{border:1px solid var(--border);border-radius:6px;padding:4px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface)}
+.bex-chip.hot{box-shadow:inset 0 0 0 1px var(--red);font-weight:700}
+.bex-chip.pf{box-shadow:inset 0 0 0 1px var(--amber,#b45309)}
+.bex-listing{font-family:ui-monospace,Menlo,monospace;font-size:13px;margin:10px 0;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.bex-listing .bex-ins{display:flex;gap:12px;padding:4px 10px;background:var(--surface);opacity:.75}
+.bex-listing .bex-ins .bex-addr{color:var(--muted);min-width:52px}
+.bex-listing .bex-ins.now{opacity:1;box-shadow:inset 0 0 0 2px var(--red);font-weight:700}
+.bex-listing .bex-ins.done{opacity:.45}
+.bex-stack{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;margin:10px 0}
+.bex-stack .bex-slot{display:flex;gap:10px;padding:4px 10px;border:1px solid var(--border);background:var(--surface);max-width:420px}
+.bex-stack .bex-slot .bex-saddr{color:var(--muted);min-width:64px}
+.bex-stack .bex-slot.sp{box-shadow:inset 0 0 0 2px var(--red);font-weight:700}
+.bex-svg{width:100%;height:auto;display:block;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
+.bex-fault{border:1px solid var(--red);color:var(--red);border-radius:6px;padding:8px 12px;margin:10px 0;font-weight:700;display:none}
+.bex-check{border:1px solid var(--border);border-radius:6px;padding:10px 14px;margin:12px 0;background:var(--surface)}
+.bex-check h3{margin:0 0 6px;font-size:14px}
+.bex-check ul{margin:4px 0 0;padding-left:18px;font-size:13px}
+</style>
+
+<script>
+"use strict";
+/* ================================================================
+   ROUND BE — three new labs:
+   1) cache-prefetch — "Cache prefetching — when the guess costs
+      you" (Computer Architecture, card after prefCard, menu
+      after lab-prefetch). The stride-prefetching lab isolates
+      accuracy in a cache too big to evict anything; this lab
+      runs the same three prefetcher settings (off, next-line,
+      learned stride) through a four-line fully-associative LRU
+      cache where every insertion can push a useful line out.
+      Sequential: off misses all 12, next-line misses 1 (11
+      useful of 12 issued), the stride detector misses 2 — it
+      pays one extra miss to learn the stride. Stride-3:
+      next-line issues 8 prefetches, all useless; the learned
+      stride misses 2 and hits 6. The loop+stream trace (a
+      three-block working set looped six times, one sequential
+      stream block per round) is the pollution case: off scores
+      15 hits / 9 misses, next-line scores 12 / 12 — five of
+      those misses are pollution misses, demand misses on
+      blocks a prefetch pushed out (each stream block is
+      prefetched one round early, then evicted by the
+      prefetcher's own later fetches before the stream arrives).
+      On the seeded random trace the stride prefetcher is worse
+      than off (23 misses against 21) and next-line wastes 19
+      of its 23 fetches. Every number is measured by the shipped
+      simulator; the loop trace's off and next-line runs were
+      also traced by hand and agree (9 and 12 misses).
+   2) riscv-callconv — "The calling convention — who saves
+      what, and where ra lives" (Computer Architecture, card
+      after pipeCard, menu after riscv-pipe). A tiny interpreter
+      runs main -> f -> g where g(a) = 3a (leaf) and f(a, b) =
+      g(a) + b (non-leaf): f(4, 10) = 22. The correct listing
+      follows the RISC-V convention — arguments in a0/a1, f
+      drops sp by 8 and saves ra and s0, moves b into s0
+      because a1 is caller-saved and g may clobber it, then
+      restores both on the way out: 18 steps, a0 = 22 at main,
+      sp back to 256, s0 back to main's 90, mem[252] held ra
+      (0x10) and mem[248] held 90 while f ran. The buggy listing
+      omits the ra save: g's jal overwrites ra with the address
+      inside f, f's ret returns into f itself, and in 24 steps
+      the epilogue block has executed 4 times, sp has drifted
+      to 264, and main has never resumed. Both runs are
+      produced by the interpreter, not asserted.
+   3) h-bridge — "H-bridge — steering a DC motor, and the
+      short you must never close" (Boards, Modulation, card
+      after fskCard, menu after fsk-lab). Four transistor
+      switches in the H, a motor across the middle. Logic mode
+      drives it like an L298: IN1/IN2 pick forward, reverse,
+      coast or brake and a PWM slider on the enable sets the
+      speed (stated linear model: 9 V, 300 RPM and 0.9 A at
+      full duty). Transistor mode hands over the four switches
+      themselves: of the 16 combinations exactly 1 is forward,
+      1 reverse, 2 brake, 5 coast — and 7 are shoot-through,
+      a leg's two switches shorting the supply straight to
+      ground: 9 V across the 0.5 ohm of wiring and switch
+      resistance is 18 A, twenty times the motor's 0.9 A,
+      and none of it through the motor. The 16-state table is
+      classified by the shipped model, state by state.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBE() {
+  const $BE = id => document.getElementById(id);
+  function jumpBE(id) { const el = id && $BE(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBE(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBE(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBE(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hxBE = (v, w) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) CACHE PREFETCHING — the model. Four-line fully-associative
+     LRU cache. A demand access hits or inserts; the prefetcher
+     then speculatively inserts one more line, and that insertion
+     can evict the LRU line — including lines the program is
+     about to reuse. A demand miss is a POLLUTION miss when the
+     demanded block was last evicted by a prefetch insertion.
+     ================================================================ */
+  const BE_CAP = 4;
+  function beMulberry(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  const BE_RAND = (() => { const r = beMulberry(1234), out = []; for (let i = 0; i < 24; i++) out.push(Math.floor(r() * 16)); return out; })();
+  const BE_LOOP = (() => { const out = []; for (let k = 0; k < 6; k++) out.push(30, 31, 32, k); return out; })();
+  const BE_TRACES = {
+    seq: { label: "Sequential — blocks 0,1,2,…,11", blocks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    stride3: { label: "Stride 3 — blocks 0,3,6,…,21", blocks: [0, 3, 6, 9, 12, 15, 18, 21] },
+    loop: { label: "Loop + stream — 30,31,32 then one stream block, six rounds", blocks: BE_LOOP },
+    rand: { label: "Random — 24 seeded accesses over blocks 0–15", blocks: BE_RAND }
+  };
+  function bePfSim(blocks, mode) {
+    const cache = []; // {b, pf} LRU -> MRU
+    const evictedByPf = new Set();
+    let hits = 0, misses = 0, issued = 0, useful = 0, useless = 0, pollutionMisses = 0, pfEvictions = 0;
+    let lastDemand = null, learnedStride = null;
+    const steps = [];
+    const find = b => cache.findIndex(e => e.b === b);
+    function touch(b) { const i = find(b); if (i >= 0) { const e = cache.splice(i, 1)[0]; cache.push(e); } }
+    function insert(b, isPf) {
+      if (find(b) >= 0) { touch(b); return; }
+      if (cache.length >= BE_CAP) {
+        const ev = cache.shift();
+        if (ev.pf) useless++;
+        if (isPf) { evictedByPf.add(ev.b); pfEvictions++; }
+      }
+      cache.push({ b, pf: isPf });
+    }
+    blocks.forEach(b => {
+      let res; const i = find(b);
+      if (i >= 0) { hits++; res = "hit"; if (cache[i].pf) { useful++; cache[i].pf = false; res = "hit — prefetched"; } touch(b); }
+      else {
+        misses++; res = "miss";
+        if (evictedByPf.has(b)) { pollutionMisses++; evictedByPf.delete(b); res = "miss — was evicted by a prefetch"; }
+        insert(b, false);
+      }
+      if (lastDemand !== null && b !== lastDemand) learnedStride = b - lastDemand;
+      lastDemand = b;
+      let pf = null;
+      if (mode === "next") { const t = b + 1; if (find(t) < 0) { insert(t, true); issued++; pf = t; } }
+      else if (mode === "stride" && learnedStride) { const t = b + learnedStride; if (t >= 0 && find(t) < 0) { insert(t, true); issued++; pf = t; } }
+      steps.push({ b, res, pf, cache: cache.map(e => ({ b: e.b, pf: e.pf })) });
+    });
+    useless += cache.filter(e => e.pf).length;
+    return { hits, misses, issued, useful, useless, pollutionMisses, pfEvictions, steps };
+  }
+  function bePfVerify() {
+    const seqOff = bePfSim(BE_TRACES.seq.blocks, "off"), seqNext = bePfSim(BE_TRACES.seq.blocks, "next"), seqStr = bePfSim(BE_TRACES.seq.blocks, "stride");
+    const s3Off = bePfSim(BE_TRACES.stride3.blocks, "off"), s3Next = bePfSim(BE_TRACES.stride3.blocks, "next"), s3Str = bePfSim(BE_TRACES.stride3.blocks, "stride");
+    const lpOff = bePfSim(BE_TRACES.loop.blocks, "off"), lpNext = bePfSim(BE_TRACES.loop.blocks, "next"), lpStr = bePfSim(BE_TRACES.loop.blocks, "stride");
+    const rdOff = bePfSim(BE_TRACES.rand.blocks, "off"), rdNext = bePfSim(BE_TRACES.rand.blocks, "next"), rdStr = bePfSim(BE_TRACES.rand.blocks, "stride");
+    return { seqOff, seqNext, seqStr, s3Off, s3Next, s3Str, lpOff, lpNext, lpStr, rdOff, rdNext, rdStr,
+      pass: seqOff.misses === 12 && seqOff.hits === 0 &&
+        seqNext.misses === 1 && seqNext.hits === 11 && seqNext.issued === 12 && seqNext.useful === 11 && seqNext.useless === 1 &&
+        seqStr.misses === 2 && seqStr.useful === 10 &&
+        s3Off.misses === 8 && s3Next.misses === 8 && s3Next.useful === 0 && s3Next.useless === 8 &&
+        s3Str.misses === 2 && s3Str.hits === 6 && s3Str.useful === 6 &&
+        lpOff.hits === 15 && lpOff.misses === 9 &&
+        lpNext.hits === 12 && lpNext.misses === 12 && lpNext.pollutionMisses === 5 && lpNext.misses > lpOff.misses &&
+        lpStr.misses === 18 &&
+        rdOff.misses === 21 && rdOff.hits === 3 &&
+        rdNext.misses === 20 && rdNext.useless === 19 && rdNext.pollutionMisses === 8 &&
+        rdStr.misses === 23 && rdStr.misses > rdOff.misses };
+  }
+  const BE_PF_V = bePfVerify();
+  window.__cachePrefetch = { sim: bePfSim, traces: BE_TRACES, verify: bePfVerify };
+
+  /* ================================================================
+     CARD — cache-prefetch, after prefCard.
+     ================================================================ */
+  const pfc = { trace: "seq", mode: "next", idx: 0, answered: false, sim: null, offSim: null };
+  function pfcReset() { pfc.sim = bePfSim(BE_TRACES[pfc.trace].blocks, pfc.mode); pfc.offSim = bePfSim(BE_TRACES[pfc.trace].blocks, "off"); pfc.idx = 0; }
+  pfcReset();
+  const pfSec = document.createElement("section");
+  pfSec.className = "card stage-card"; pfSec.id = "pfCostCard"; pfSec.style.marginTop = "16px";
+  pfSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · Memory</span>' +
+    "<h2>Cache prefetching — when the guess costs you</h2>" +
+    '<p class="what">The stride-prefetching lab keeps its cache too large to evict anything, so a wrong guess there costs only bandwidth. This lab shrinks the cache to <b>four lines</b> (fully associative, LRU) — small enough that every speculative fetch <b>pushes a real line out</b>. Three prefetcher settings run the same four traces: <b>off</b>, <b>next-line</b> (fetch block + 1 after every access) and <b>stride</b> (learn the gap between the last two demand accesses and fetch that far ahead). The scoreboard adds the counter the big cache never needs: a <b>pollution miss</b> is a demand miss on a block that a prefetch evicted earlier — a miss the prefetcher <i>caused</i>. Watch the loop + stream trace: a three-block working set the program re-reads every round, with one sequential stream block per round. The prefetcher looks helpful there. The miss count says otherwise. Every number on this card is measured by the simulator, not asserted.</p>' +
+    '<div class="tool-controls" id="beP-tracePick"></div>' +
+    '<div class="tool-controls" id="beP-modePick"></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="beP-step">Step access ▸</button><button type="button" class="btn" id="beP-run">Run whole trace</button><button type="button" class="btn" id="beP-reset">Reset</button></div>' +
+    '<div class="ctrl-label" style="margin-top:8px">Cache (LRU → MRU; outlined lines arrived by prefetch)</div>' +
+    '<div class="bex-chips" id="beP-cache"></div>' +
+    '<div class="seq-state" id="beP-strip" style="margin-top:6px"></div>' +
+    '<div class="seq-state" id="beP-counts" style="margin-top:8px"></div>' +
+    '<div class="ac-trace" id="beP-msg" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="beP-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="beP-q"></span><span id="beP-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="beP-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="beP-newq">New question</button>' +
+    '<button type="button" class="btn" data-beplink="pref">Accuracy without eviction — the stride prefetching lab →</button>' +
+    '<button type="button" class="btn" data-beplink="repl">The victim choice — cache replacement shootout →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: a prefetcher trades on two rates — <i>coverage</i> (the fraction of would-be misses it eliminates) and <i>accuracy</i> (the fraction of its fetches ever demanded). In an unbounded cache a useless fetch wastes only memory bandwidth; in a finite cache it also spends the scarcest resource, a line, and the eviction it causes can convert a future hit into a miss — the pollution term measured here. That is why production prefetchers are <i>throttled</i>: they track their own accuracy and back off when it drops, and why prefetch degree and distance are tuned per workload rather than maximised. The loop + stream trace is the standard counterexample to "prefetching always helps": a streaming component with no reuse trains the prefetcher to fetch lines whose only effect is to evict a working set that had a 100% reuse rate.</p>';
+  const prefElBE = $BE("prefCard");
+  if (prefElBE && prefElBE.parentNode) prefElBE.parentNode.insertBefore(pfSec, prefElBE.nextSibling);
+  else { const ah = $BE("sys-cache"); if (ah && ah.parentNode) ah.parentNode.appendChild(pfSec); }
+  pfSec.querySelector("[data-beplink='pref']").addEventListener("click", () => { if (!clickMenuKeyBE("lab-prefetch")) jumpBE("pfCostCard"); });
+  pfSec.querySelector("[data-beplink='repl']").addEventListener("click", () => { if (!clickMenuKeyBE("arch-repl")) jumpBE("pfCostCard"); });
+  const bePTracePick = pfSec.querySelector("#beP-tracePick");
+  Object.keys(BE_TRACES).forEach(k => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = BE_TRACES[k].label; b.dataset.trace = k;
+    b.setAttribute("aria-pressed", k === "seq" ? "true" : "false");
+    b.addEventListener("click", () => { pfc.trace = k; bePTracePick.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); pfcReset(); pfcRender(); });
+    bePTracePick.appendChild(b);
+  });
+  const bePModePick = pfSec.querySelector("#beP-modePick");
+  [["Prefetcher: off", "off"], ["Prefetcher: next-line (+1)", "next"], ["Prefetcher: stride (learned)", "stride"]].forEach(([lab, v]) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.dataset.mode = v;
+    b.setAttribute("aria-pressed", v === "next" ? "true" : "false");
+    b.addEventListener("click", () => { pfc.mode = v; bePModePick.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); pfcReset(); pfcRender(); });
+    bePModePick.appendChild(b);
+  });
+  function pfcLock() {
+    const dis = !pfc.answered;
+    ["beP-step", "beP-run", "beP-reset"].forEach(id => { const el = pfSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    bePTracePick.querySelectorAll("button").forEach(b => b.disabled = dis);
+    bePModePick.querySelectorAll("button").forEach(b => b.disabled = dis);
+  }
+  function pfcRender() {
+    const blocks = BE_TRACES[pfc.trace].blocks, sim = pfc.sim;
+    const cur = pfc.idx > 0 ? sim.steps[pfc.idx - 1] : null;
+    const cacheNow = cur ? cur.cache : [];
+    pfSec.querySelector("#beP-cache").innerHTML = cacheNow.length
+      ? cacheNow.map(e => '<span class="bex-chip' + (e.pf ? " pf" : "") + '">block ' + e.b + (e.pf ? " · prefetched" : "") + "</span>").join("")
+      : '<span class="bex-chip">cache empty</span>';
+    pfSec.querySelector("#beP-strip").innerHTML = blocks.map((b, i) => {
+      const done = i < pfc.idx, st = done ? sim.steps[i] : null;
+      return '<div class="seq-cell' + (done && st.res.indexOf("hit") === 0 ? " one" : "") + '"><b>' + b + "</b>" + (done ? st.res + (st.pf !== null ? " · pf→" + st.pf : "") : "block") + "</div>";
+    }).join("");
+    let hits = 0, misses = 0, issued = 0, useful = 0, poll = 0;
+    for (let i = 0; i < pfc.idx; i++) { const st = sim.steps[i]; if (st.res.indexOf("hit") === 0) hits++; else misses++; if (st.pf !== null) issued++; if (st.res === "hit — prefetched") useful++; if (st.res.indexOf("evicted by a prefetch") >= 0) poll++; }
+    const finished = pfc.idx >= blocks.length;
+    pfSec.querySelector("#beP-counts").innerHTML =
+      '<div class="seq-cell"><b>' + hits + "</b>demand hits</div>" +
+      '<div class="seq-cell"><b>' + misses + "</b>demand misses</div>" +
+      '<div class="seq-cell"><b>' + issued + "</b>prefetches issued</div>" +
+      '<div class="seq-cell"><b>' + useful + "</b>useful so far</div>" +
+      '<div class="seq-cell"><b>' + poll + "</b>pollution misses</div>" +
+      (finished ? '<div class="seq-cell"><b>' + sim.useless + "</b>useless prefetches</div>" : "");
+    pfSec.querySelector("#beP-msg").textContent = finished
+      ? "Trace complete: " + sim.hits + " hits, " + sim.misses + " misses. The same trace with the prefetcher off scores " + pfc.offSim.hits + " hits, " + pfc.offSim.misses + " misses — so this setting " +
+        (sim.misses < pfc.offSim.misses ? "saved " + (pfc.offSim.misses - sim.misses) + " misses." : sim.misses > pfc.offSim.misses ? "COST " + (sim.misses - pfc.offSim.misses) + " extra misses, " + sim.pollutionMisses + " of them pollution misses on blocks a prefetch pushed out." : "broke even on misses while issuing " + sim.issued + " fetches, " + sim.useless + " of them useless.")
+      : "Access " + (pfc.idx + 1) + " of " + blocks.length + " next: block " + blocks[pfc.idx] + ". Step to issue it.";
+    pfSec.querySelector("#beP-step").disabled = !pfc.answered || finished;
+  }
+  pfSec.querySelector("#beP-step").addEventListener("click", () => { if (pfc.idx < BE_TRACES[pfc.trace].blocks.length) pfc.idx++; pfcRender(); });
+  pfSec.querySelector("#beP-run").addEventListener("click", () => { pfc.idx = BE_TRACES[pfc.trace].blocks.length; pfcRender(); });
+  pfSec.querySelector("#beP-reset").addEventListener("click", () => { pfcReset(); pfcRender(); });
+  pfSec.querySelector("#beP-verify").textContent = "Self-test at load: all four traces measured in all three modes — sequential 12 misses off, 1 with next-line, 2 with stride; stride-3 next-line 0 useful of 8; loop + stream 9 misses off against 12 with next-line, 5 of them pollution; random stride (23) worse than off (21). All " + (BE_PF_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__cachePrefetchCheck).";
+  const bePfQs = [
+    { q: "Predict first: on the loop + stream trace, switching the prefetcher from off to next-line does what to the demand-miss count?", opts: ["Raises it — 9 misses become 12, and 5 of the 12 are blocks a prefetch pushed out", "Lowers it — 9 misses become 6, the stream is prefetched perfectly", "Leaves it at 9 — prefetching a stream cannot hurt a looping working set"], a: 0,
+      why: "Each stream block is fetched one round early, then the prefetcher's own later fetches (31, 32, 33…) evict it before the stream arrives — and working-set lines go with it. Off: 15 hits, 9 misses. Next-line: 12 hits, 12 misses, 5 of them pollution misses. A prefetcher in a small cache spends lines, not just bandwidth." },
+    { q: "Predict first: on the stride-3 trace (0, 3, 6, 9…), how many of the next-line prefetcher's 8 fetches are ever used?", opts: ["None — it fetches 1, 4, 7…: exactly the blocks the program skips", "All 8 — any fetch ahead lands eventually", "Four — every second fetch lines up"], a: 0,
+      why: "Next-line always fetches block + 1, and the program only ever touches multiples of 3, so the fetched set {1, 4, 7, 10…} and the demanded set never meet: 8 issued, 0 useful, and the demand misses stay at 8. The learned-stride prefetcher on the same trace misses only twice." }
+  ];
+  let bePfQi = 0;
+  function askBePfQ() {
+    const Q = bePfQs[bePfQi % bePfQs.length];
+    pfSec.querySelector("#beP-q").textContent = Q.q;
+    optBtnsBE(pfSec.querySelector("#beP-opts"), Q.opts, (i, btn) => {
+      sayBE(pfSec.querySelector("#beP-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!pfc.answered) { pfc.answered = true; pfcLock(); pfcRender(); }
+      pfSec.querySelector("#beP-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  pfSec.querySelector("#beP-newq").addEventListener("click", () => { bePfQi++; askBePfQ(); });
+  pfcLock(); askBePfQ(); pfcRender();
+
+  /* ================================================================
+     2) RISC-V CALLING CONVENTION — the model. A tiny interpreter
+     over a fixed instruction list. g is a leaf: it never touches
+     ra or the stack. f is not: it calls g, so the jal that enters
+     g would overwrite the ra that holds f's way back to main —
+     the convention's answer is a frame: sp drops, ra and the
+     callee-saved s0 are stored, and b is parked in s0 because a1
+     is an argument register g is allowed to clobber.
+     ================================================================ */
+  function beMakeProg(buggy) {
+    const P = [];
+    const A = (addr, text, fn) => P.push({ addr, text, fn });
+    A(0x00, "addi s0, zero, 90", r => { r.s0 = 90; });
+    A(0x04, "addi a0, zero, 4", r => { r.a0 = 4; });
+    A(0x08, "addi a1, zero, 10", r => { r.a1 = 10; });
+    A(0x0C, "jal ra, f", r => { r.ra = 0x10; r.pc = 0x20; });
+    A(0x10, "main resumes — the result is in a0", r => { r.halt = true; });
+    if (!buggy) {
+      A(0x20, "addi sp, sp, -8", r => { r.sp -= 8; });
+      A(0x24, "sw ra, 4(sp)", r => { r.mem[r.sp + 4] = r.ra; });
+      A(0x28, "sw s0, 0(sp)", r => { r.mem[r.sp] = r.s0; });
+      A(0x2C, "mv s0, a1", r => { r.s0 = r.a1; });
+      A(0x30, "jal ra, g", r => { r.ra = 0x34; r.pc = 0x50; });
+      A(0x34, "add a0, a0, s0", r => { r.a0 = r.a0 + r.s0; });
+      A(0x38, "lw ra, 4(sp)", r => { r.ra = r.mem[r.sp + 4]; });
+      A(0x3C, "lw s0, 0(sp)", r => { r.s0 = r.mem[r.sp]; });
+      A(0x40, "addi sp, sp, 8", r => { r.sp += 8; });
+      A(0x44, "ret", r => { r.pc = r.ra; });
+    } else {
+      A(0x20, "addi sp, sp, -4", r => { r.sp -= 4; });
+      A(0x24, "sw s0, 0(sp)", r => { r.mem[r.sp] = r.s0; });
+      A(0x28, "mv s0, a1", r => { r.s0 = r.a1; });
+      A(0x2C, "jal ra, g", r => { r.ra = 0x30; r.pc = 0x50; });
+      A(0x30, "add a0, a0, s0", r => { r.a0 = r.a0 + r.s0; });
+      A(0x34, "lw s0, 0(sp)", r => { r.s0 = (r.mem[r.sp] === undefined ? 0 : r.mem[r.sp]); });
+      A(0x38, "addi sp, sp, 4", r => { r.sp += 4; });
+      A(0x3C, "ret", r => { r.pc = r.ra; });
+    }
+    A(0x50, "add t0, a0, a0", r => { r.t0 = r.a0 + r.a0; });
+    A(0x54, "add a0, t0, a0", r => { r.a0 = r.t0 + r.a0; });
+    A(0x58, "ret", r => { r.pc = r.ra; });
+    return P;
+  }
+  function beRunConv(buggy, maxSteps) {
+    const P = beMakeProg(buggy); const byAddr = {}; P.forEach(i => byAddr[i.addr] = i);
+    const r = { a0: 0, a1: 0, s0: 0, t0: 0, ra: 0, sp: 256, pc: 0, mem: {}, halt: false };
+    const frames = [{ pc: -1, text: "(start — sp = 256, every register 0)", snap: { a0: 0, a1: 0, s0: 0, t0: 0, ra: 0, sp: 256, mem: {}, halt: false } }];
+    let steps = 0; const pcVisits = {};
+    while (!r.halt && steps < maxSteps) {
+      const ins = byAddr[r.pc]; if (!ins) break;
+      pcVisits[r.pc] = (pcVisits[r.pc] || 0) + 1;
+      const cur = r.pc; r.pc = r.pc + 4; ins.fn(r); steps++;
+      frames.push({ pc: cur, text: ins.text, snap: { a0: r.a0, a1: r.a1, s0: r.s0, t0: r.t0, ra: r.ra, sp: r.sp, mem: Object.assign({}, r.mem), halt: r.halt } });
+    }
+    return { frames, steps, final: r, pcVisits, halted: r.halt, prog: P };
+  }
+  function beConvVerify() {
+    const ok = beRunConv(false, 100), bg = beRunConv(true, 24);
+    return { ok, bg,
+      pass: ok.halted && ok.steps === 18 && ok.final.a0 === 22 && ok.final.sp === 256 && ok.final.s0 === 90 &&
+        ok.final.ra === 0x10 && ok.final.mem[248] === 90 && ok.final.mem[252] === 0x10 &&
+        !bg.halted && (bg.pcVisits[0x30] || 0) >= 3 && bg.frames.every(f => f.pc !== 0x10) };
+  }
+  const BE_CC_V = beConvVerify();
+  window.__riscvCallConv = { run: beRunConv, verify: beConvVerify };
+
+  /* ================================================================
+     CARD — riscv-callconv, after pipeCard.
+     ================================================================ */
+  const cc = { buggy: false, idx: 0, answered: false, run: BE_CC_V.ok };
+  const ccSec = document.createElement("section");
+  ccSec.className = "card stage-card"; ccSec.id = "callConvCard"; ccSec.style.marginTop = "16px";
+  ccSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · RISC-V</span>' +
+    "<h2>The calling convention — who saves what, and where ra lives</h2>" +
+    '<p class="what">Three functions, one convention. <b>main</b> calls <b>f(4, 10)</b>; f computes <b>g(4) + 10</b>, and <b>g(x) = 3x</b> is a leaf — it calls nobody. The rules being exercised are the RISC-V convention from Patterson &amp; Hennessy: arguments travel in <b>a0, a1</b>; the result returns in <b>a0</b>; <b>jal</b> writes the return address into <b>ra</b>; <b>s0</b> is callee-saved — a function that uses it must hand back the caller\'s value; and <b>a1 is caller-saved</b>, so f cannot trust it across the call to g and parks its copy of <i>b</i> in s0. That is why f, a non-leaf, needs a stack frame and g does not. Step the correct listing and watch ra change hands twice — main\'s 0x10 saved to memory at 252, g\'s 0x34 living in the register, then 0x10 restored. Then flip to the buggy listing, where f skips the ra save, and step again: g\'s jal overwrites ra with an address <i>inside f</i>, and f\'s return goes home to itself. The interpreter runs both listings; nothing here is asserted.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="beC-variant">Listing: f saves ra (the convention)</button><button type="button" class="btn primary" id="beC-step">Step ▸</button><button type="button" class="btn" id="beC-run">Run to the end</button><button type="button" class="btn" id="beC-reset">Reset</button></div>' +
+    '<div id="beC-listing"></div>' +
+    '<div class="ctrl-label">Registers</div>' +
+    '<div class="bex-chips" id="beC-regs"></div>' +
+    '<div class="ctrl-label">Stack (word addresses; sp points at the frame)</div>' +
+    '<div class="bex-stack" id="beC-stack"></div>' +
+    '<div class="ac-trace" id="beC-msg" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="beC-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="beC-q"></span><span id="beC-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="beC-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="beC-newq">New question</button>' +
+    '<button type="button" class="btn" data-becclink="asm">Write it yourself — the RISC-V assembler →</button>' +
+    '<button type="button" class="btn" data-becclink="pipe">The same ISA in a pipeline →</button>' +
+    '<button type="button" class="btn" data-becclink="stack">The toy version — the SAP-1 stack lab →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the convention partitions the register file by who guarantees what across a call. Caller-saved (temporary and argument) registers may be destroyed by any call, so a value that must survive one is either re-materialised, spilled by the caller, or moved into a callee-saved register — whose preservation the callee then owes, discharged by the save/restore pair in its prologue and epilogue. ra is the special case: it is caller-saved in effect but written by the call instruction itself, so any non-leaf function must treat its own return address as a value to spill before the next jal. The frame here is the minimum the rules force: 8 bytes, one for ra (non-leaf) and one for s0 (used). Real frames add saved registers, locals and outgoing arguments in 16-byte-aligned units; the discipline is identical, only the arithmetic grows.</p>';
+  const pipeElBE = $BE("pipeCard");
+  if (pipeElBE && pipeElBE.parentNode) pipeElBE.parentNode.insertBefore(ccSec, pipeElBE.nextSibling);
+  else { const ah2 = $BE("sys-cache"); if (ah2 && ah2.parentNode) ah2.parentNode.appendChild(ccSec); }
+  ccSec.querySelector("[data-becclink='asm']").addEventListener("click", () => { if (!clickMenuKeyBE("riscv-asm")) jumpBE("callConvCard"); });
+  ccSec.querySelector("[data-becclink='pipe']").addEventListener("click", () => { if (!clickMenuKeyBE("riscv-pipe")) jumpBE("callConvCard"); });
+  ccSec.querySelector("[data-becclink='stack']").addEventListener("click", () => { if (!clickMenuKeyBE("lab-sap1-stack")) jumpBE("callConvCard"); });
+  function ccNarrate(fr, buggy) {
+    const s = fr.snap;
+    switch (fr.pc) {
+      case 0x00: return "main sets up its own s0 = 90 — a value belonging to main that f will be obliged to preserve.";
+      case 0x04: return "First argument: a0 = 4.";
+      case 0x08: return "Second argument: a1 = 10.";
+      case 0x0C: return "jal writes the return address — the next instruction in main, 0x10 — into ra, and jumps to f.";
+      case 0x20: return buggy ? "f makes a small frame: sp 256 → 252. Only s0 will be saved. ra is left in the register — that is the bug." : "f is a non-leaf, so it needs a frame: sp 256 → 248, room for two words.";
+      case 0x24: return buggy ? "f saves s0 at 0(sp) — memory[252] = 90. The callee-saved half of the convention is honoured." : "f stores ra at 4(sp): memory[252] = 0x10. main's return address is now safe in memory, whatever g does to the register.";
+      case 0x28: return buggy ? "f parks b in s0 (s0 = 10), because a1 cannot be trusted across the call to g." : "f stores s0 at 0(sp): memory[248] = 90 — main's value, preserved before f overwrites the register.";
+      case 0x2C: return buggy ? "jal overwrites ra with 0x30 — an address inside f itself. Nothing anywhere remembers 0x10 now." : "f parks b in s0 (s0 = 10), because a1 is caller-saved and g is allowed to clobber it.";
+      case 0x30: return buggy ? "a0 = a0 + s0 again — f is re-running its own last line. The machine is going in circles inside f." : "jal writes ra = 0x34 (the instruction after this one, still inside f) and jumps to g. The register no longer holds main's address — but memory[252] does.";
+      case 0x50: return "g, a leaf: t0 = a0 + a0 = 8. No frame, no stack — g calls nobody, so it owes nobody anything.";
+      case 0x54: return "a0 = t0 + a0 = 12: g has computed 3 × 4.";
+      case 0x58: return "g returns — to the address in ra, which is exactly the instruction after the jal that called it.";
+      case 0x34: return buggy ? "lw s0, 0(sp) with sp now at " + s.sp + " reads whatever lies there — the frame bookkeeping is unravelling too." : "Back in f: a0 = a0 + s0 = 12 + 10 = 22. The parked b survived the call, because it lived in a callee-saved register.";
+      case 0x38: return buggy ? "sp rises again without any matching frame having been built this lap." : "lw restores ra from memory[252]: ra = 0x10 again — main's address, recovered.";
+      case 0x3C: return buggy ? "ret jumps to ra = 0x30 — inside f. Not main. Never main." : "lw restores s0 from memory[248]: s0 = 90, main's value handed back untouched.";
+      case 0x40: return "The frame is released: sp 248 → 256, exactly where main left it.";
+      case 0x44: return "ret jumps to ra = 0x10: control is back in main.";
+      case 0x10: return "main resumes with a0 = 22, sp = 256, s0 = 90 — every promise the convention makes has been kept.";
+      default: return "";
+    }
+  }
+  function ccLock() {
+    const dis = !cc.answered;
+    ["beC-variant", "beC-step", "beC-run", "beC-reset"].forEach(id => { const el = ccSec.querySelector("#" + id); if (el) el.disabled = dis; });
+  }
+  function ccRender() {
+    const run = cc.run, fr = run.frames[cc.idx];
+    const done = fr.snap.halt || cc.idx >= run.frames.length - 1;
+    ccSec.querySelector("#beC-listing").innerHTML = '<div class="bex-listing">' + run.prog.map(ins => {
+      const isNow = cc.idx > 0 && fr.pc === ins.addr, isDone = run.frames.slice(1, cc.idx + 1).some(f => f.pc === ins.addr);
+      return '<div class="bex-ins' + (isNow ? " now" : isDone ? " done" : "") + '"><span class="bex-addr">' + hxBE(ins.addr, 2) + "</span><span>" + ins.text + "</span></div>";
+    }).join("") + "</div>";
+    const s = fr.snap;
+    const reg = (n, v) => '<span class="bex-chip">' + n + " = <b>" + v + "</b></span>";
+    ccSec.querySelector("#beC-regs").innerHTML =
+      reg("a0", s.a0) + reg("a1", s.a1) + reg("s0", s.s0) + reg("t0", s.t0) +
+      '<span class="bex-chip">ra = <b>' + hxBE(s.ra, 2) + "</b></span>" +
+      '<span class="bex-chip">sp = <b>' + s.sp + "</b></span>" +
+      '<span class="bex-chip">next pc = <b>' + (s.halt ? "0x10 — in main, halted" : cc.idx < run.frames.length - 1 ? hxBE(run.frames[cc.idx + 1].pc, 2) : hxBE(s.ra, 2) + " — back into f") + "</b></span>";
+    const slot = (addr) => {
+      const v = s.mem[addr];
+      return '<div class="bex-slot' + (s.sp === addr ? " sp" : "") + '"><span class="bex-saddr">' + addr + " (" + hxBE(addr, 3) + ')</span><span>' + (v === undefined ? "— untouched —" : v === 0x10 ? "0x10 (16) · main's return address" : v + (addr === 248 && v === 90 ? " · main's saved s0" : addr === 252 && v === 90 ? " · main's saved s0" : "")) + "</span>" + (s.sp === addr ? "<span>← sp</span>" : "") + "</div>";
+    };
+    ccSec.querySelector("#beC-stack").innerHTML = slot(252) + slot(248) +
+      '<div class="bex-slot"><span class="bex-saddr">256 (0x100)</span><span>— the stack top before any call —</span>' + (s.sp === 256 ? "<span>← sp</span>" : "") + "</div>";
+    ccSec.querySelector("#beC-msg").textContent = cc.idx === 0 ? fr.text :
+      (done && !cc.buggy ? "Run complete: " + run.steps + " instructions, and the machine is back in main with a0 = 22, sp = 256, s0 = 90, ra = 0x10. f's frame did exactly two jobs — it kept main's return address and main's s0 alive across a nested call."
+        : done && cc.buggy ? "Stopped after " + run.steps + " steps: main has never resumed. f's epilogue block (the add, the restore, the ret) has already executed " + (run.pcVisits[0x30] || 0) + " times, a0 has been re-added into nonsense (" + s.a0 + "), and sp has drifted to " + s.sp + ". ra still holds 0x30 — an address inside f — because nothing ever saved 0x10. One missing store is the whole failure."
+        : ccNarrate(fr, cc.buggy));
+    ccSec.querySelector("#beC-step").disabled = !cc.answered || done;
+    ccSec.querySelector("#beC-variant").textContent = cc.buggy ? "Listing: f forgets ra (the bug)" : "Listing: f saves ra (the convention)";
+  }
+  ccSec.querySelector("#beC-variant").addEventListener("click", () => {
+    cc.buggy = !cc.buggy; cc.run = cc.buggy ? BE_CC_V.bg : BE_CC_V.ok; cc.idx = 0; ccRender();
+  });
+  ccSec.querySelector("#beC-step").addEventListener("click", () => { if (cc.idx < cc.run.frames.length - 1) cc.idx++; ccRender(); });
+  ccSec.querySelector("#beC-run").addEventListener("click", () => { cc.idx = cc.run.frames.length - 1; ccRender(); });
+  ccSec.querySelector("#beC-reset").addEventListener("click", () => { cc.idx = 0; ccRender(); });
+  ccSec.querySelector("#beC-verify").textContent = "Self-test at load: the interpreter's correct run halts in 18 steps with a0 = 22, sp back to 256, s0 restored to 90 and memory[252] = 0x10, memory[248] = 90 on the way; the buggy run is stopped at 24 steps unhalted, its epilogue block executed 4 times, main never resumed. All " + (BE_CC_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__riscvCallConvCheck).";
+  const beCcQs = [
+    { q: "Predict first: f(4, 10) = g(4) + 10 with g(x) = 3x. When control returns to main, what does a0 hold?", opts: ["22 — g returns 12 in a0, and f adds the 10 it parked in s0", "12 — the 10 is lost when g overwrites the argument registers", "40 — g multiplies both arguments", "4 — a0 is restored to the first argument"], a: 0,
+      why: "g is a leaf and returns 3 × 4 = 12 in a0. f still needs b = 10 afterwards, and since a1 is caller-saved it parked b in s0 before the call; the add after g's return gives 12 + 10 = 22." },
+    { q: "Predict first: why must f store ra on the stack before its jal to g?", opts: ["jal writes its own return address into ra, erasing f's only way back to main", "g is required to zero ra on entry", "The stack is where return values are passed", "sp would otherwise point into g's frame"], a: 0,
+      why: "There is one ra register. main's jal put 0x10 in it; f's jal to g puts 0x34 in it. A non-leaf function that has not spilled ra before calling has, at that moment, forgotten where it itself returns to — which is exactly the buggy listing's failure." }
+  ];
+  let beCcQi = 0;
+  function askBeCcQ() {
+    const Q = beCcQs[beCcQi % beCcQs.length];
+    ccSec.querySelector("#beC-q").textContent = Q.q;
+    optBtnsBE(ccSec.querySelector("#beC-opts"), Q.opts, (i, btn) => {
+      sayBE(ccSec.querySelector("#beC-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!cc.answered) { cc.answered = true; ccLock(); ccRender(); }
+      ccSec.querySelector("#beC-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  ccSec.querySelector("#beC-newq").addEventListener("click", () => { beCcQi++; askBeCcQ(); });
+  ccLock(); askBeCcQ(); ccRender();
+
+  /* ================================================================
+     3) H-BRIDGE — the model. Q1/Q2 are the left leg (high, low),
+     Q3/Q4 the right leg. The motor sits between the leg
+     midpoints A and B. A leg with both switches on shorts the
+     supply; a diagonal pair drives the motor one way or the
+     other; both low-side (or both high-side) switches tie the
+     motor's ends to one rail — brake; anything else leaves at
+     least one end floating — coast.
+     ================================================================ */
+  const BE_HB = { vs: 9, rmotor: 10, rwire: 0.5, rpmFull: 300 };
+  function beHbClassify(q) {
+    const Q1 = q[0], Q2 = q[1], Q3 = q[2], Q4 = q[3];
+    if ((Q1 && Q2) || (Q3 && Q4)) return "shoot-through";
+    if (Q1 && Q4) return "forward";
+    if (Q3 && Q2) return "reverse";
+    if (Q2 && Q4) return "brake (both ends to ground)";
+    if (Q1 && Q3) return "brake (both ends to +Vs)";
+    return "coast";
+  }
+  function beHbVerify() {
+    const counts = {};
+    for (let s = 0; s < 16; s++) {
+      const c = beHbClassify([!!(s & 8), !!(s & 4), !!(s & 2), !!(s & 1)]);
+      counts[c] = (counts[c] || 0) + 1;
+    }
+    const driveI = BE_HB.vs / BE_HB.rmotor, shootI = BE_HB.vs / BE_HB.rwire;
+    const pwm = d => ({ v: d * BE_HB.vs, rpm: d * BE_HB.rpmFull, i: d * driveI });
+    const p50 = pwm(0.5), p100 = pwm(1);
+    return { counts, driveI, shootI,
+      pass: counts["shoot-through"] === 7 && counts["coast"] === 5 && counts["forward"] === 1 && counts["reverse"] === 1 &&
+        (counts["brake (both ends to ground)"] + counts["brake (both ends to +Vs)"]) === 2 &&
+        driveI === 0.9 && shootI === 18 && shootI / driveI === 20 &&
+        p50.v === 4.5 && p50.rpm === 150 && p50.i === 0.45 && p100.v === 9 && p100.rpm === 300 && p100.i === 0.9 };
+  }
+  const BE_HB_V = beHbVerify();
+  window.__hBridge = { classify: beHbClassify, verify: beHbVerify, model: BE_HB };
+
+  /* ================================================================
+     CARD — h-bridge, after fskCard in the modulation section.
+     ================================================================ */
+  const hb = { mode: "logic", in1: true, in2: false, duty: 75, q: [true, false, false, true], answered: false };
+  const hbSec = document.createElement("section");
+  hbSec.className = "card stage-card"; hbSec.id = "hbCard"; hbSec.style.marginTop = "16px";
+  hbSec.innerHTML =
+    '<span class="stage-tag">Boards · Motors &amp; drivers</span>' +
+    "<h2>H-bridge — steering a DC motor, and the short you must never close</h2>" +
+    '<p class="what">Four transistor switches stand in an <b>H</b>: Q1 over Q2 on the left leg, Q3 over Q4 on the right, and the motor across the middle bar. Close a <b>diagonal</b> pair and current crosses the motor one way; close the other diagonal and it crosses back — that is the whole of motor reversing. Two ways to drive it. <b>Logic mode</b> is the L298-style driver chip: two inputs, IN1 and IN2, work the diagonals for you, and a PWM slider on the enable pin sets the speed. <b>Transistor mode</b> hands you the four switches themselves — all 16 combinations, classified live. Seven of the sixteen are the fault every first motor build meets: <b>shoot-through</b>, one leg\'s two switches on together, shorting the supply straight to ground. The model is stated, not hidden: a 9 V supply, a 10 Ω motor (0.9 A driving), and 0.5 Ω of wiring and switch resistance in a short (18 A — twenty times the motor current, and none of it through the motor).</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="beH-mode">Mode: logic inputs (L298-style)</button>' +
+    '<button type="button" class="btn" id="beH-in1">IN1 = 1</button><button type="button" class="btn" id="beH-in2">IN2 = 0</button>' +
+    '<label style="font-size:13px">PWM duty <input type="range" id="beH-duty" min="0" max="100" step="5" value="75" style="vertical-align:middle"> <span class="mono" id="beH-dutyVal">75%</span></label></div>' +
+    '<div class="tool-controls" id="beH-qrow" style="display:none"><span style="font-size:13px">Switches:</span>' +
+    '<button type="button" class="btn" data-behq="0">Q1 (high, left)</button><button type="button" class="btn" data-behq="1">Q2 (low, left)</button>' +
+    '<button type="button" class="btn" data-behq="2">Q3 (high, right)</button><button type="button" class="btn" data-behq="3">Q4 (low, right)</button></div>' +
+    '<div id="beH-svg"></div>' +
+    '<div class="bex-fault" id="beH-fault"></div>' +
+    '<div class="seq-state" id="beH-state" style="margin-top:8px" aria-live="polite"></div>' +
+    '<div id="beH-table"></div>' +
+    '<div class="decimal-line" id="beH-verify" aria-live="polite"></div>' +
+    '<div class="bex-check"><h3>Before you power it — pin check</h3><ul>' +
+    "<li>Never let one leg's two switches be on together: check the truth table for your driver, and if you switch transistors yourself, switch one off before the other on (dead time) — a leg is a short circuit with ambition.</li>" +
+    "<li>Flyback diodes across the bridge (or a driver chip with them built in): the motor is an inductor, and the current you interrupt will find a voltage spike if you give it nowhere to go.</li>" +
+    "<li>Motor supply separate from the logic supply where you can, grounds joined: a stalled motor's current surge browns out the microcontroller sharing its rail.</li>" +
+    "<li>PWM goes on the enable pin, not chopped into IN1/IN2: the inputs choose direction, the enable chooses how much of the time the bridge is driving.</li></ul></div>" +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="beH-q"></span><span id="beH-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="beH-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="beH-newq">New question</button>' +
+    '<button type="button" class="btn" data-behblink="pwm">Where the PWM comes from — the PWM generator →</button>' +
+    '<button type="button" class="btn" data-behblink="stepper">Four phases instead of two directions — the stepper driver →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the bridge is a two-leg inverter and the motor is its load between the midpoints. The output voltage V<sub>AB</sub> takes three values — +V<sub>s</sub>, 0, −V<sub>s</sub> — selected by which diagonal conducts; the zero states split into brake (both terminals clamped to one rail, the winding shorted so its current decays fast and the rotor is dragged) and coast (terminals open, current freewheels through the diodes and decays slowly). Shoot-through is the forbidden fourth condition: a leg conducting rail-to-rail is a shoot-through fault whose current is limited only by parasitic resistance, which is why real gate drivers enforce dead time — a deliberate both-off gap at every leg transition — and why the 16-state count matters: nearly half the switch combinations (7 of 16) close at least one leg. The truth table is not a formality; it is the safety case.</p>';
+  const fskElBE = $BE("fskCard");
+  if (fskElBE && fskElBE.parentNode) fskElBE.parentNode.insertBefore(hbSec, fskElBE.nextSibling);
+  else { const am = $BE("advModulation"); if (am) am.appendChild(hbSec); }
+  hbSec.querySelector("[data-behblink='pwm']").addEventListener("click", () => { if (!clickMenuKeyBE("pwm-gen")) jumpBE("hbCard"); });
+  hbSec.querySelector("[data-behblink='stepper']").addEventListener("click", () => { if (!clickMenuKeyBE("stepper-driver")) jumpBE("hbCard"); });
+  function hbSwitches() {
+    if (hb.mode === "transistor") return hb.q;
+    if (hb.in1 && !hb.in2) return [true, false, false, true];
+    if (!hb.in1 && hb.in2) return [false, true, true, false];
+    if (hb.in1 && hb.in2) return [false, true, false, true];
+    return [false, false, false, false];
+  }
+  function hbRender() {
+    const q = hbSwitches(), cls = beHbClassify(q);
+    const duty = hb.mode === "logic" ? hb.duty / 100 : 1;
+    const driving = cls === "forward" || cls === "reverse";
+    const v = driving ? (cls === "forward" ? 1 : -1) * duty * BE_HB.vs : 0;
+    const rpm = driving ? Math.round((cls === "forward" ? 1 : -1) * duty * BE_HB.rpmFull) : 0;
+    const cur = cls === "shoot-through" ? BE_HB_V.shootI : driving ? duty * BE_HB_V.driveI : 0;
+    const sw = (on, x, y, name) =>
+      '<rect x="' + x + '" y="' + y + '" width="54" height="30" rx="5" fill="' + (on ? "#16a34a" : "var(--surface)") + '" stroke="var(--border)"/>' +
+      '<text x="' + (x + 27) + '" y="' + (y + 20) + '" text-anchor="middle" font-size="13" font-weight="700" fill="' + (on ? "#fff" : "var(--text)") + '">' + name + (on ? " ON" : " off") + "</text>";
+    const legHot = (a, b) => a && b;
+    hbSec.querySelector("#beH-svg").innerHTML =
+      '<svg class="bex-svg" viewBox="0 0 520 250" role="img" aria-label="H-bridge diagram: four switches, motor across the middle">' +
+      '<line x1="60" y1="30" x2="460" y2="30" stroke="' + (cls === "shoot-through" ? "var(--red)" : "var(--text)") + '" stroke-width="3"/>' +
+      '<text x="60" y="20" font-size="13" font-weight="700">+9 V</text>' +
+      '<line x1="60" y1="225" x2="460" y2="225" stroke="var(--text)" stroke-width="3"/>' +
+      '<text x="60" y="245" font-size="13" font-weight="700">GND</text>' +
+      '<line x1="120" y1="30" x2="120" y2="62" stroke="var(--text)" stroke-width="2"/><line x1="120" y1="92" x2="120" y2="118" stroke="var(--text)" stroke-width="2"/>' +
+      '<line x1="120" y1="148" x2="120" y2="162" stroke="var(--text)" stroke-width="2"/><line x1="120" y1="192" x2="120" y2="225" stroke="var(--text)" stroke-width="2"/>' +
+      '<line x1="400" y1="30" x2="400" y2="62" stroke="var(--text)" stroke-width="2"/><line x1="400" y1="92" x2="400" y2="118" stroke="var(--text)" stroke-width="2"/>' +
+      '<line x1="400" y1="148" x2="400" y2="162" stroke="var(--text)" stroke-width="2"/><line x1="400" y1="192" x2="400" y2="225" stroke="var(--text)" stroke-width="2"/>' +
+      '<line x1="120" y1="133" x2="212" y2="133" stroke="var(--text)" stroke-width="2"/><line x1="308" y1="133" x2="400" y2="133" stroke="var(--text)" stroke-width="2"/>' +
+      (legHot(q[0], q[1]) ? '<line x1="120" y1="30" x2="120" y2="225" stroke="var(--red)" stroke-width="5" opacity="0.45"/>' : "") +
+      (legHot(q[2], q[3]) ? '<line x1="400" y1="30" x2="400" y2="225" stroke="var(--red)" stroke-width="5" opacity="0.45"/>' : "") +
+      sw(q[0], 93, 62, "Q1") + sw(q[1], 93, 162, "Q2") + sw(q[2], 373, 62, "Q3") + sw(q[3], 373, 162, "Q4") +
+      '<circle cx="260" cy="133" r="34" fill="var(--surface)" stroke="var(--text)" stroke-width="2"/>' +
+      '<text x="260" y="130" text-anchor="middle" font-size="17" font-weight="700">M</text>' +
+      '<text x="260" y="150" text-anchor="middle" font-size="12">' + (cls === "forward" ? "⟳ fwd" : cls === "reverse" ? "⟲ rev" : "still") + "</text>" +
+      '<text x="120" y="118" text-anchor="middle" font-size="12" fill="var(--muted)">A</text>' +
+      '<text x="400" y="118" text-anchor="middle" font-size="12" fill="var(--muted)">B</text></svg>';
+    const fault = hbSec.querySelector("#beH-fault");
+    if (cls === "shoot-through") {
+      fault.style.display = "block";
+      fault.textContent = "⚠ SHOOT-THROUGH: " + (q[0] && q[1] ? "the left leg (Q1 + Q2)" : q[2] && q[3] ? "the right leg (Q3 + Q4)" : "both legs") + " is closed rail-to-rail. 9 V across 0.5 Ω of wiring and switch resistance = 18 A, and not a milliamp of it goes through the motor. On a real bench this is the smell of a dying transistor.";
+    } else fault.style.display = "none";
+    hbSec.querySelector("#beH-state").innerHTML =
+      '<div class="seq-cell"><b>' + cls + "</b>bridge state</div>" +
+      '<div class="seq-cell"><b>' + (v > 0 ? "+" : "") + v.toFixed(1) + " V</b>across the motor</div>" +
+      '<div class="seq-cell"><b>' + rpm + "</b>rpm (stated linear model)</div>" +
+      '<div class="seq-cell"><b>' + cur.toFixed(2) + " A</b>" + (cls === "shoot-through" ? "through the short" : "through the motor") + "</div>";
+    let tbl = '<table class="bex-table"><tr><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th><th>State</th></tr>';
+    for (let s = 0; s < 16; s++) {
+      const qq = [!!(s & 8), !!(s & 4), !!(s & 2), !!(s & 1)], c = beHbClassify(qq);
+      const now = qq.every((x, i) => x === q[i]);
+      tbl += '<tr' + (now ? ' class="bex-now"' : "") + "><td>" + qq.map(x => x ? "1" : "0").join("</td><td>") + '</td><td class="' + (c === "shoot-through" ? "bex-bad" : c === "forward" || c === "reverse" ? "bex-good" : "") + '">' + c + "</td></tr>";
+    }
+    hbSec.querySelector("#beH-table").innerHTML = tbl + "</table>" +
+      '<p style="font-size:13px">All 16 switch combinations, classified by the model: <b>7 shoot-through</b>, 5 coast, 1 forward, 1 reverse, 2 brake. Nearly half the table is the fault.</p>';
+    hbSec.querySelector("#beH-in1").textContent = "IN1 = " + (hb.in1 ? "1" : "0");
+    hbSec.querySelector("#beH-in2").textContent = "IN2 = " + (hb.in2 ? "1" : "0");
+    hbSec.querySelector("#beH-dutyVal").textContent = hb.duty + "%";
+    hbSec.querySelectorAll("[data-behq]").forEach(b => {
+      const i = +b.getAttribute("data-behq");
+      b.classList.toggle("primary", hb.q[i]);
+    });
+  }
+  function hbLock() {
+    const dis = !hb.answered;
+    ["beH-mode", "beH-in1", "beH-in2", "beH-duty"].forEach(id => { const el = hbSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    hbSec.querySelectorAll("[data-behq]").forEach(b => b.disabled = dis);
+  }
+  hbSec.querySelector("#beH-mode").addEventListener("click", () => {
+    hb.mode = hb.mode === "logic" ? "transistor" : "logic";
+    hbSec.querySelector("#beH-mode").textContent = hb.mode === "logic" ? "Mode: logic inputs (L298-style)" : "Mode: four switches (transistor level)";
+    hbSec.querySelector("#beH-qrow").style.display = hb.mode === "transistor" ? "" : "none";
+    ["beH-in1", "beH-in2", "beH-duty"].forEach(id => { const el = hbSec.querySelector("#" + id); if (el) el.disabled = hb.mode === "transistor" || !hb.answered; });
+    hbRender();
+  });
+  hbSec.querySelector("#beH-in1").addEventListener("click", () => { hb.in1 = !hb.in1; hbRender(); });
+  hbSec.querySelector("#beH-in2").addEventListener("click", () => { hb.in2 = !hb.in2; hbRender(); });
+  hbSec.querySelector("#beH-duty").addEventListener("input", e => { hb.duty = +e.target.value; hbRender(); });
+  hbSec.querySelectorAll("[data-behq]").forEach(b => b.addEventListener("click", () => { const i = +b.getAttribute("data-behq"); hb.q[i] = !hb.q[i]; hbRender(); }));
+  hbSec.querySelector("#beH-verify").textContent = "Self-test at load: all 16 switch states classified — 7 shoot-through, 5 coast, 1 forward, 1 reverse, 2 brake; drive current 0.9 A against a shoot-through current of 18 A (20×); at 50% PWM duty the motor sees 4.5 V, 150 rpm, 0.45 A average. All " + (BE_HB_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__hBridgeCheck).";
+  const beHbQs = [
+    { q: "Predict first: in transistor mode, Q1 and Q2 — the whole left leg — are switched on together, Q3 and Q4 off. What happens?", opts: ["Shoot-through — the supply is shorted to ground through the left leg: 18 A flows and none of it through the motor", "The motor spins forward at half voltage", "Nothing — a leg with both switches on is just a stronger on"], a: 0,
+      why: "Q1 connects the left midpoint to +9 V and Q2 connects it to ground: the leg itself is the load, across 0.5 Ω of parasitic resistance, so the current is 9 / 0.5 = 18 A. The motor, sitting between the midpoints, is bypassed entirely. This is the state the other 7-of-16 count comes from: any combination with a full leg closed is in it." },
+    { q: "Predict first: in logic mode, IN1 = 1 and IN2 = 1. What does the motor do?", opts: ["Brakes — both terminals are tied to the same rail, shorting the winding so the rotor is dragged to a stop", "Shoots through — equal inputs short the supply", "Spins forward — 1 is the on value"], a: 0,
+      why: "The driver's internal logic never closes a full leg: IN1 = IN2 = 1 switches both low-side transistors on, tying both motor terminals to ground. The winding is shorted, its current circulates and dies fast, and the spinning rotor is braked electrically. Shoot-through lives at the transistor level, below the logic inputs — which is the entire point of buying the driver chip." }
+  ];
+  let beHbQi = 0;
+  function askBeHbQ() {
+    const Q = beHbQs[beHbQi % beHbQs.length];
+    hbSec.querySelector("#beH-q").textContent = Q.q;
+    optBtnsBE(hbSec.querySelector("#beH-opts"), Q.opts, (i, btn) => {
+      sayBE(hbSec.querySelector("#beH-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!hb.answered) { hb.answered = true; hbLock(); if (hb.mode === "transistor") ["beH-in1", "beH-in2", "beH-duty"].forEach(id => { const el = hbSec.querySelector("#" + id); if (el) el.disabled = true; }); hbRender(); }
+      hbSec.querySelector("#beH-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  hbSec.querySelector("#beH-newq").addEventListener("click", () => { beHbQi++; askBeHbQ(); });
+  hbLock(); askBeHbQ(); hbRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBE(groupName, afterKey, spec) {
+    const list = $BE("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BE("menuPanel"); if (p) p.hidden = true; const mb = $BE("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBE("Computer Architecture", "lab-prefetch", {
+    key: "cache-prefetch", label: "Cache prefetching — when the guess costs you",
+    hint: "The same prefetcher in a four-line cache: on the loop + stream trace it turns 9 misses into 12, and 5 of them are misses it caused by evicting the working set",
+    search: "cache prefetching pollution eviction prefetcher next line stride accuracy coverage useless prefetch working set streaming lru small cache demand miss hardware simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBE("pfCostCard"); }
+  });
+  addMenuItemBE("Computer Architecture", "riscv-pipe", {
+    key: "riscv-callconv", label: "RISC-V calling convention — who saves what",
+    hint: "main calls f, f calls g: ra saved and restored, b parked in s0, sp tracked at every step — then the listing where f forgets ra and returns into itself forever",
+    search: "riscv calling convention abi a0 a1 ra s0 callee saved caller saved stack frame prologue epilogue jal return address nested call leaf function patterson hennessy simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBE("callConvCard"); }
+  });
+  addMenuItemBE("Boards, Modulation & Projects", "fsk-lab", {
+    key: "h-bridge", label: "H-bridge — steering a DC motor, and the short you must never close",
+    hint: "Four switches, one motor: two diagonals drive it forward and reverse, and 7 of the 16 switch combinations are shoot-through — 18 A through a leg and none through the motor",
+    search: "h bridge dc motor driver l298n transistor switches forward reverse brake coast shoot through dead time pwm enable flyback diode bench motor simulator lab",
+    level: "intermediate", go: () => { setTopArea("advanced"); syncRail("advanced"); const pb = document.querySelector('#advPicker [data-adv="modulation"]'); if (pb) pb.click(); jumpBE("hbCard"); }
+  });
+  (function rebuildCountsBE() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBE = { total, counts };
+  })();
+  try {
+    window.__cachePrefetchCheck = BE_PF_V;
+    window.__riscvCallConvCheck = BE_CC_V;
+    window.__hBridgeCheck = BE_HB_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBESelfTest = {
+    cachePrefetch: { pass: BE_PF_V.pass, seqNextMiss: BE_PF_V.seqNext.misses, loopOffMiss: BE_PF_V.lpOff.misses, loopNextMiss: BE_PF_V.lpNext.misses, loopPollution: BE_PF_V.lpNext.pollutionMisses, randStrideMiss: BE_PF_V.rdStr.misses },
+    callConv: { pass: BE_CC_V.pass, steps: BE_CC_V.ok.steps, a0: BE_CC_V.ok.final.a0, buggyVisits: BE_CC_V.bg.pcVisits[0x30] },
+    hBridge: { pass: BE_HB_V.pass, counts: BE_HB_V.counts, shootI: BE_HB_V.shootI },
+    counts: window.__countsBE,
+    pass: BE_PF_V.pass && BE_CC_V.pass && BE_HB_V.pass &&
+      !!$BE("pfCostCard") && !!$BE("callConvCard") && !!$BE("hbCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="cache-prefetch"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="riscv-callconv"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="h-bridge"]')
+  };
+})();
+</script>
