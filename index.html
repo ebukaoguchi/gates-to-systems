@@ -41860,3 +41860,604 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BF — RISC-V traps, false sharing, level shifting ===== */
+.bf-divider{display:flex;gap:12px;padding:4px 10px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.bf-line{display:flex;gap:4px;align-items:stretch;margin:4px 0;flex-wrap:wrap}
+.bf-linelab{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);min-width:118px;padding:6px 0}
+.bf-word{border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--surface);min-width:86px;text-align:center}
+.bf-word small{display:block;color:var(--muted);font-size:11px}
+.bf-word.hot{box-shadow:inset 0 0 0 2px var(--red);font-weight:700}
+.bf-word.dim{opacity:.45}
+</style>
+
+<script>
+/* ================================================================
+   ROUND BF — three new labs:
+   1) riscv-trap — "Traps & exceptions — the ecall, the handler,
+      and the road back" (Computer Architecture, card after
+      callConvCard, menu after riscv-callconv). A tiny RISC-V
+      interpreter in the calling-convention lab's style runs a
+      user program in U-mode: a0 = 5, a1 = 7, a7 = 1 (the service
+      number), then ecall. The trap is synchronous and taken by
+      the instruction itself: mepc <- 0x0C (the ecall's own
+      address), mcause <- 8 (environment call from U-mode),
+      privilege U -> M, control to the handler at mtvec = 0x40.
+      The correct handler reads mepc, advances it by 4, writes
+      it back, performs the service (a0 = a0 + a1 = 12) and
+      mrets home: 11 steps, halted, back in U-mode at 0x10 with
+      t0 = 12. The buggy handler performs the same service but
+      never advances mepc, so mret returns to the ecall and the
+      machine traps again — in a 20-step window the ecall has
+      fired 6 times, mret 5, and a0 has climbed 12, 19, 26, 33,
+      40, 47. Both runs are produced by the interpreter. This is
+      the RISC-V counterpart of the MIPS exceptions lab in
+      Computer Organization (EPC/Cause/eret) and the mechanism
+      under the OS syscall-journey lab; the SAP-1 interrupt in
+      the Architecture capstone is the asynchronous case, an
+      external event, where this trap is the program asking.
+   2) false-sharing — "False sharing — the line is the unit,
+      not the word" (Computer Architecture, card after mesiCard,
+      menu after mesi-lab). A two-CPU MESI write simulator in
+      the coherence lab's terms (BusRdX / BusUpgr / flush /
+      invalidate) under a stated cycle model — silent M hit 1,
+      BusUpgr 10, BusRdX cache-to-cache 40, BusRdX cold 60.
+      Two counters, A (P0's) and B (P1's), each incremented 8
+      times in alternation: 16 writes. In the shared layout the
+      counters sit in adjacent words of one 16-byte line: every
+      write steals the line — 16 BusRdX (1 cold, 15 transfers),
+      0 hits, 660 cycles. Padded onto lines of their own, the
+      identical writes cost 2 cold BusRdX and 14 silent hits:
+      134 cycles, a 4.9x speedup, and the answers are A = 8,
+      B = 8 in both layouts — false sharing is a performance
+      bug, never a correctness bug. The MESI lab's script shows
+      one round of the ping-pong; this lab prices sixteen.
+   3) level-shift — "Level shifting — when 3.3 V meets 5 V"
+      (Boards, Modulation & Projects, card after hbCard, menu
+      after h-bridge). A stated-level model: the Pi drives
+      3.3 / 0.0 V; 74LS TTL promises VIH 2.0 / VIL 0.8; 74HC
+      CMOS on a 5 V rail promises VIH 3.5 / VIL 1.5; the Pi's
+      own inputs promise VIH 2.0 / VIL 0.8 with an absolute
+      maximum of 3.8 V. Five wirings are computed, not asserted:
+      Pi -> 74LS (NMH 1.3, NML 0.8: works); Pi -> 74HC direct
+      (NMH -0.2: the 3.3 V plateau sits in the undefined band —
+      the classic 'works on my bench' failure); Pi -> BSS138
+      shifter -> 74HC (5.0 V HIGH: NMH 1.5, NML 1.5); 74HC out
+      -> Pi direct (5.0 V into a 3.8 V absolute maximum: 1.2 V
+      over, damage); 74HC out -> 1.8k/3.3k divider -> Pi
+      (5 x 3.3 / 5.1 = 3.24 V: safe, NMH 1.24). The scope draws
+      each case's plateau against its receiver's thresholds.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBF() {
+  const $BF = id => document.getElementById(id);
+  function jumpBF(id) { const el = id && $BF(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBF(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBF(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBF(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hxBF = (v, w) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) RISC-V TRAPS — the model. A tiny interpreter over a fixed
+     instruction list, in the calling-convention lab's style,
+     extended with the three machine-mode CSRs a trap touches:
+     mepc, mcause, and the privilege level itself. ecall is an
+     instruction whose effect is the trap: it records its own
+     address in mepc, names itself in mcause, raises privilege
+     and jumps to the handler at mtvec (0x40, fixed here).
+     ================================================================ */
+  function bfMakeTrapProg(buggy) {
+    const P = [];
+    const A = (addr, text, fn) => P.push({ addr, text, fn });
+    A(0x00, "addi a0, zero, 5", r => { r.a0 = 5; });
+    A(0x04, "addi a1, zero, 7", r => { r.a1 = 7; });
+    A(0x08, "addi a7, zero, 1", r => { r.a7 = 1; });
+    A(0x0C, "ecall", r => { r.mepc = 0x0C; r.mcause = 8; r.priv = "M"; r.traps++; r.pc = 0x40; });
+    A(0x10, "mv t0, a0", r => { r.t0 = r.a0; });
+    A(0x14, "halt — end of the user program", r => { r.halt = true; });
+    if (!buggy) {
+      A(0x40, "csrr t1, mepc", r => { r.t1 = r.mepc; });
+      A(0x44, "addi t1, t1, 4", r => { r.t1 = r.t1 + 4; });
+      A(0x48, "csrw mepc, t1", r => { r.mepc = r.t1; });
+      A(0x4C, "add a0, a0, a1", r => { r.a0 = r.a0 + r.a1; });
+      A(0x50, "mret", r => { r.pc = r.mepc; r.priv = "U"; });
+    } else {
+      A(0x40, "add a0, a0, a1", r => { r.a0 = r.a0 + r.a1; });
+      A(0x44, "mret", r => { r.pc = r.mepc; r.priv = "U"; });
+    }
+    return P;
+  }
+  function bfRunTrap(buggy, maxSteps) {
+    const P = bfMakeTrapProg(buggy); const byAddr = {}; P.forEach(i => byAddr[i.addr] = i);
+    const snap = r => ({ a0: r.a0, a1: r.a1, a7: r.a7, t0: r.t0, t1: r.t1, mepc: r.mepc, mcause: r.mcause, priv: r.priv, traps: r.traps, halt: r.halt });
+    const r = { a0: 0, a1: 0, a7: 0, t0: 0, t1: 0, mepc: 0, mcause: 0, priv: "U", pc: 0, traps: 0, halt: false };
+    const frames = [{ pc: -1, text: "(start — user mode, every register 0)", snap: snap(r) }];
+    let steps = 0; const pcVisits = {};
+    while (!r.halt && steps < maxSteps) {
+      const ins = byAddr[r.pc]; if (!ins) break;
+      pcVisits[r.pc] = (pcVisits[r.pc] || 0) + 1;
+      const cur = r.pc; r.pc = r.pc + 4; ins.fn(r); steps++;
+      frames.push({ pc: cur, text: ins.text, snap: snap(r) });
+    }
+    return { frames, steps, final: r, pcVisits, halted: r.halt, prog: P };
+  }
+  function bfTrapVerify() {
+    const ok = bfRunTrap(false, 100), bg = bfRunTrap(true, 20);
+    return { ok, bg,
+      pass: ok.halted && ok.steps === 11 && ok.final.a0 === 12 && ok.final.t0 === 12 &&
+        ok.final.priv === "U" && ok.final.mepc === 0x10 && ok.final.mcause === 8 && ok.final.traps === 1 &&
+        !bg.halted && bg.steps === 20 && bg.final.traps === 6 && (bg.pcVisits[0x44] || 0) === 5 &&
+        bg.final.a0 === 47 && bg.final.mepc === 0x0C && bg.final.mcause === 8 };
+  }
+  const BF_TR_V = bfTrapVerify();
+  window.__riscvTrap = { run: bfRunTrap, verify: bfTrapVerify };
+
+  /* ================================================================
+     CARD — riscv-trap, after callConvCard.
+     ================================================================ */
+  const tr = { buggy: false, idx: 0, answered: false, run: BF_TR_V.ok };
+  const trSec = document.createElement("section");
+  trSec.className = "card stage-card"; trSec.id = "trapCard"; trSec.style.marginTop = "16px";
+  trSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · RISC-V</span>' +
+    "<h2>Traps &amp; exceptions — the ecall, the handler, and the road back</h2>" +
+    '<p class="what">The calling-convention lab ended with control back in main. This lab asks how control ever leaves the program <i>on purpose</i>. A user program in <b>U-mode</b> loads two numbers (a0 = 5, a1 = 7) and a <b>service number</b> (a7 = 1: "add them for me"), then executes <b>ecall</b> — an instruction whose whole job is to stop being a user program for a while. The trap is <b>synchronous</b>: nothing arrives from outside. In the same instant the hardware writes <b>mepc ← 0x0C</b> (the ecall\'s own address — not the next instruction), <b>mcause ← 8</b> ("environment call from U-mode"), raises privilege <b>U → M</b>, and jumps to the handler at <b>mtvec = 0x40</b>. The handler\'s first job is bookkeeping, not service: read mepc, <b>add 4</b>, write it back — because <b>mret</b> returns to whatever mepc says, and mepc says the ecall. Only then does it run the service (a0 = a0 + a1 = 12) and mret home. Flip to the handler that skips the bookkeeping and step again: the service runs perfectly, mret returns to the ecall, and the machine asks the same question forever. The interpreter runs both handlers; nothing here is asserted.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bfT-variant">Handler: advances mepc (the convention)</button><button type="button" class="btn primary" id="bfT-step">Step ▸</button><button type="button" class="btn" id="bfT-run">Run to the end</button><button type="button" class="btn" id="bfT-reset">Reset</button></div>' +
+    '<div id="bfT-listing"></div>' +
+    '<div class="ctrl-label">Registers &amp; CSRs</div>' +
+    '<div class="bex-chips" id="bfT-regs"></div>' +
+    '<div class="ac-trace" id="bfT-msg" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bfT-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bfT-q"></span><span id="bfT-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bfT-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bfT-newq">New question</button>' +
+    '<button type="button" class="btn" data-bftrlink="conv">The other half of control transfer — the calling convention →</button>' +
+    '<button type="button" class="btn" data-bftrlink="exc">The MIPS version — EPC, Cause and eret →</button>' +
+    '<button type="button" class="btn" data-bftrlink="sys">What the OS does with it — the syscall journey →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: a trap is a synchronous, program-caused transfer to a privileged handler, distinguished from an interrupt (asynchronous, external) by the interrupt bit in mcause — clear here, with exception code 8 naming an environment call from U-mode. mepc always names the instruction that trapped or was interrupted, which is why the two cases differ on return: an interrupted program resumes <i>at</i> mepc (the instruction never ran), while an ecall handler must step <i>past</i> it, the service being the point of the call. Real kernels add the rest of the machinery this lab omits on purpose: mtvec vectored mode (a table of handlers, one per cause), delegation registers that route traps straight to supervisor mode, and the mstatus stack (MPIE/MPP) that saves the privilege and interrupt-enable state mret restores. The registers shown are the irreducible core: where I was, why I left, and what mode I was in.</p>';
+  const ccElBF = $BF("callConvCard");
+  if (ccElBF && ccElBF.parentNode) ccElBF.parentNode.insertBefore(trSec, ccElBF.nextSibling);
+  else { const ah = $BF("sys-cache"); if (ah && ah.parentNode) ah.parentNode.appendChild(trSec); }
+  trSec.querySelector("[data-bftrlink='conv']").addEventListener("click", () => { if (!clickMenuKeyBF("riscv-callconv")) jumpBF("trapCard"); });
+  trSec.querySelector("[data-bftrlink='exc']").addEventListener("click", () => { if (!clickMenuKeyBF("lab-exceptions")) jumpBF("trapCard"); });
+  trSec.querySelector("[data-bftrlink='sys']").addEventListener("click", () => { if (!clickMenuKeyBF("os-syscall")) jumpBF("trapCard"); });
+  function trNarrate(fr, buggy) {
+    const s = fr.snap;
+    switch (fr.pc) {
+      case 0x00: return "User program, running in U-mode: a0 = 5 — the first number.";
+      case 0x04: return "a1 = 7 — the second number.";
+      case 0x08: return "a7 = 1 — the service number: 1 means 'add a0 and a1 and give me the sum'. Loading a7 is how the program says what it is asking for, before it asks.";
+      case 0x0C: return "ecall — the trap is taken in the same instant: mepc ← 0x0C (the ecall's own address), mcause ← 8 ('environment call from U-mode'), privilege rises U → M, and control jumps to the handler at mtvec = 0x40. Nothing was polled and nothing arrived from outside: the instruction asked.";
+      case 0x40: return buggy ? "The handler runs its service first: a0 = a0 + a1 = " + s.a0 + ". Nothing wrong with the arithmetic — watch what it never does." : "The handler reads mepc into t1: 0x0C. That is the address mret would return to — the ecall itself.";
+      case 0x44: return buggy ? "mret: pc ← mepc — which still holds 0x0C, the ecall — and privilege drops back to U. The very next instruction the machine executes is the ecall again." : "t1 = 0x10: the handler advances the saved return address past the ecall. This one addi is the difference between a system call and a trap loop.";
+      case 0x48: return "csrw writes 0x10 back into mepc. The return is now aimed at the instruction after the ecall.";
+      case 0x4C: return "The service itself: a0 = a0 + a1 = 5 + 7 = 12.";
+      case 0x50: return "mret: pc ← mepc = 0x10, privilege drops M → U. The user program resumes exactly one instruction past the ecall, holding the answer in a0.";
+      case 0x10: return "Back in the user program: t0 = a0 = 12 — the result is copied out. From the program's side, the ecall was one instruction that took a little longer and needed permission.";
+      default: return "";
+    }
+  }
+  function trLock() {
+    const dis = !tr.answered;
+    ["bfT-variant", "bfT-step", "bfT-run", "bfT-reset"].forEach(id => { const el = trSec.querySelector("#" + id); if (el) el.disabled = dis; });
+  }
+  function trRender() {
+    const run = tr.run, fr = run.frames[tr.idx];
+    const done = fr.snap.halt || tr.idx >= run.frames.length - 1;
+    let lastAddr = -1;
+    trSec.querySelector("#bfT-listing").innerHTML = '<div class="bex-listing">' + run.prog.map(ins => {
+      let head = "";
+      if (ins.addr >= 0x40 && lastAddr < 0x40) head = '<div class="bf-divider">Handler — at mtvec = 0x40, M-mode</div>';
+      if (ins.addr === 0x00) head = '<div class="bf-divider">User program — U-mode</div>';
+      lastAddr = ins.addr;
+      const isNow = tr.idx > 0 && fr.pc === ins.addr, isDone = run.frames.slice(1, tr.idx + 1).some(f => f.pc === ins.addr);
+      return head + '<div class="bex-ins' + (isNow ? " now" : isDone ? " done" : "") + '"><span class="bex-addr">' + hxBF(ins.addr, 2) + "</span><span>" + ins.text + "</span></div>";
+    }).join("") + "</div>";
+    const s = fr.snap;
+    const reg = (n, v) => '<span class="bex-chip">' + n + " = <b>" + v + "</b></span>";
+    trSec.querySelector("#bfT-regs").innerHTML =
+      reg("a0", s.a0) + reg("a1", s.a1) + reg("a7", s.a7) + reg("t0", s.t0) + reg("t1", s.t1) +
+      '<span class="bex-chip">mepc = <b>' + hxBF(s.mepc, 2) + "</b></span>" +
+      '<span class="bex-chip">mcause = <b>' + s.mcause + (s.mcause === 8 ? " · ecall from U-mode" : "") + "</b></span>" +
+      '<span class="bex-chip' + (s.priv === "M" ? " hot" : "") + '">privilege = <b>' + s.priv + "-mode</b></span>" +
+      reg("traps taken", s.traps) +
+      '<span class="bex-chip">next pc = <b>' + (s.halt ? "— halted, in the user program" : tr.idx < run.frames.length - 1 ? hxBF(run.frames[tr.idx + 1].pc, 2) : hxBF(s.mepc, 2) + " — the ecall, again") + "</b></span>";
+    trSec.querySelector("#bfT-msg").textContent = tr.idx === 0 ? fr.text :
+      (done && !tr.buggy ? "Run complete: " + run.steps + " instructions, one trap. The user program asked once (a7 = 1, a0 = 5, a1 = 7), the handler answered 12, and control came back to 0x10 in U-mode — with mepc = 0x10 and mcause still reading 8, the record of why it left."
+        : done && tr.buggy ? "Stopped after " + run.steps + " steps, still not halted: the ecall has trapped " + s.traps + " times and mret has returned " + (run.pcVisits[0x44] || 0) + " times — every return lands on the ecall again, because mepc was never advanced. a0 has climbed to " + s.a0 + ": the handler's add has run on every lap (12, 19, 26, 33, 40, 47). One missing addi in the handler is the whole failure — the machine is not broken; it is obediently re-asking the same question forever."
+        : trNarrate(fr, tr.buggy));
+    trSec.querySelector("#bfT-step").disabled = !tr.answered || done;
+    trSec.querySelector("#bfT-variant").textContent = tr.buggy ? "Handler: never advances mepc (the bug)" : "Handler: advances mepc (the convention)";
+  }
+  trSec.querySelector("#bfT-variant").addEventListener("click", () => {
+    tr.buggy = !tr.buggy; tr.run = tr.buggy ? BF_TR_V.bg : BF_TR_V.ok; tr.idx = 0; trRender();
+  });
+  trSec.querySelector("#bfT-step").addEventListener("click", () => { if (tr.idx < tr.run.frames.length - 1) tr.idx++; trRender(); });
+  trSec.querySelector("#bfT-run").addEventListener("click", () => { tr.idx = tr.run.frames.length - 1; trRender(); });
+  trSec.querySelector("#bfT-reset").addEventListener("click", () => { tr.idx = 0; trRender(); });
+  trSec.querySelector("#bfT-verify").textContent = "Self-test at load: the interpreter's correct run halts in 11 steps with a0 = 12 copied to t0, one trap taken, mepc advanced to 0x10 and mcause = 8; the forgetful handler is stopped at 20 steps unhalted, the ecall having trapped 6 times and a0 climbed to 47. All " + (BF_TR_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__riscvTrapCheck).";
+  const bfTrQs = [
+    { q: "Predict first: the user program executes ecall at 0x0C. The instant the trap is taken, what does mepc hold?", opts: ["0x0C — the address of the ecall itself, so the handler decides whether to retry it or step past it", "0x10 — the next instruction, the way jal leaves the return address in ra", "0x40 — the handler's address, so mret can find its way back"], a: 0,
+      why: "mepc always names the instruction that trapped. For a fault that is what lets a handler fix the cause and retry the very same instruction; for ecall it means the handler owes one addi — advance mepc by 4 — or mret delivers the machine straight back to the ecall, which is the buggy handler's loop." },
+    { q: "Predict first: what does mcause read immediately after this ecall, and what does the value mean?", opts: ["8 — 'environment call from U-mode': a synchronous trap, the program asking for a service", "11 — a timer interrupt has arrived from outside", "0 — mcause is only written for hardware faults, not for ecall"], a: 0,
+      why: "Exception code 8 is the environment call from U-mode (9 is from S-mode, 11 from M-mode), and the interrupt bit is clear: this was no external event. The handler reads mcause the way a switchboard reads a label — it is how one handler at mtvec serves every cause." }
+  ];
+  let bfTrQi = 0;
+  function askBfTrQ() {
+    const Q = bfTrQs[bfTrQi % bfTrQs.length];
+    trSec.querySelector("#bfT-q").textContent = Q.q;
+    optBtnsBF(trSec.querySelector("#bfT-opts"), Q.opts, (i, btn) => {
+      sayBF(trSec.querySelector("#bfT-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!tr.answered) { tr.answered = true; trLock(); trRender(); }
+      trSec.querySelector("#bfT-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  trSec.querySelector("#bfT-newq").addEventListener("click", () => { bfTrQi++; askBfTrQ(); });
+  trLock(); askBfTrQ(); trRender();
+
+  /* ================================================================
+     2) FALSE SHARING — the model. Two CPUs, private caches, one
+     MESI line at a time (writes only, write-allocate, as in the
+     coherence lab). Stated cycle costs: a write that hits in M
+     is silent at 1 cycle; BusUpgr (S -> M, permission only)
+     costs 10; BusRdX costs 60 cold from memory and 40 as a
+     cache-to-cache transfer with flush. The workload is fixed:
+     P0 increments counter A and P1 increments counter B, eight
+     times each, strictly alternating — 16 writes, no data ever
+     shared. Only the addresses differ between the two layouts.
+     ================================================================ */
+  const BF_FS_COST = { hit: 1, upgr: 10, rdxCold: 60, rdxTransfer: 40 };
+  function bfFsSim(padded, rounds) {
+    const lineOf = v => padded ? (v === "A" ? 0 : 4) : 0;
+    const st = [{}, {}];
+    const get = (c, l) => st[c][l] || "I";
+    let cycles = 0, hits = 0, rdx = 0, upgr = 0, transfers = 0;
+    const vals = { A: 0, B: 0 };
+    const steps = [];
+    for (let k = 0; k < rounds; k++) {
+      [[0, "A"], [1, "B"]].forEach(([cpu, v]) => {
+        const l = lineOf(v), o = 1 - cpu, mine = get(cpu, l), other = get(o, l);
+        let bus, cost;
+        if (mine === "M" || mine === "E") { bus = "hit — the line is already Modified here, so the write is silent"; cost = BF_FS_COST.hit; hits++; }
+        else if (mine === "S") { bus = "BusUpgr — permission only, no data crosses"; cost = BF_FS_COST.upgr; upgr++; st[o][l] = "I"; }
+        else if (other === "M" || other === "E") { bus = "BusRdX — P" + o + " flushes and invalidates; the line transfers"; cost = BF_FS_COST.rdxTransfer; rdx++; transfers++; st[o][l] = "I"; }
+        else { bus = "BusRdX — cold: nobody holds the line, it comes from memory"; cost = BF_FS_COST.rdxCold; rdx++; }
+        st[cpu][l] = "M"; vals[v]++; cycles += cost;
+        const snap = {}; (padded ? [0, 4] : [0]).forEach(L => { snap[L] = [get(0, L), get(1, L)]; });
+        steps.push({ cpu, v, line: l, bus, cost, cum: cycles, snap, a: vals.A, b: vals.B });
+      });
+    }
+    return { cycles, hits, rdx, upgr, transfers, steps, writes: rounds * 2, a: vals.A, b: vals.B };
+  }
+  function bfFsVerify() {
+    const s = bfFsSim(false, 8), p = bfFsSim(true, 8);
+    return { shared: s, padded: p,
+      pass: s.cycles === 660 && s.hits === 0 && s.rdx === 16 && s.transfers === 15 && s.upgr === 0 &&
+        p.cycles === 134 && p.hits === 14 && p.rdx === 2 && p.transfers === 0 &&
+        s.a === 8 && s.b === 8 && p.a === 8 && p.b === 8 && s.cycles > 4 * p.cycles };
+  }
+  const BF_FS_V = bfFsVerify();
+  window.__falseSharing = { sim: bfFsSim, verify: bfFsVerify, costs: BF_FS_COST };
+
+  /* ================================================================
+     CARD — false-sharing, after mesiCard.
+     ================================================================ */
+  const fs = { padded: false, idx: 0, answered: false, sim: BF_FS_V.shared, other: BF_FS_V.padded };
+  const fsSec = document.createElement("section");
+  fsSec.className = "card stage-card"; fsSec.id = "fsCard"; fsSec.style.marginTop = "16px";
+  fsSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · Memory</span>' +
+    "<h2>False sharing — the line is the unit, not the word</h2>" +
+    '<p class="what">The MESI lab ends with one round of a curious theft: P1 writes <i>its own</i> word and the whole line leaves P0\'s cache. This lab prices that theft. Two counters: <b>A belongs to P0, B belongs to P1</b>, and the two CPUs increment their own counter eight times each, strictly alternating — 16 writes, and not one datum is ever shared. The cost model is stated, not hidden: a write that hits in Modified costs <b>1 cycle</b>; <b>BusUpgr</b> (permission only) 10; <b>BusRdX</b> 60 cold from memory, 40 as a cache-to-cache transfer. In the <b>shared layout</b> the counters sit in adjacent words of one 16-byte line — the way two fields land in one struct — and coherence moves lines, not words, so every write must steal the line back. In the <b>padded layout</b> each counter owns a line, the standard cure: the same code, the same data, only the addresses moved. Step both and compare the totals — and note the answers at the end. They are identical. False sharing has never corrupted a value in its life; it only bills you for transfers nobody needed.</p>' +
+    '<div class="tool-controls"><button type="button" class="btn" id="bfF-layout">Layout: shared line (A and B adjacent)</button><button type="button" class="btn primary" id="bfF-step">Step write ▸</button><button type="button" class="btn" id="bfF-run">Run all 16 writes</button><button type="button" class="btn" id="bfF-reset">Reset</button></div>' +
+    '<div class="ctrl-label">Memory map (one line = 16 bytes = 4 words)</div>' +
+    '<div id="bfF-map"></div>' +
+    '<div class="ctrl-label">Cache states for the line(s) in play</div>' +
+    '<div class="bex-chips" id="bfF-states"></div>' +
+    '<div class="seq-state" id="bfF-counts" style="margin-top:8px"></div>' +
+    '<div class="ac-trace" id="bfF-msg" aria-live="polite"></div>' +
+    '<div id="bfF-table"></div>' +
+    '<div class="decimal-line" id="bfF-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bfF-q"></span><span id="bfF-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bfF-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bfF-newq">New question</button>' +
+    '<button type="button" class="btn" data-bffslink="mesi">The protocol underneath — the MESI coherence lab →</button>' +
+    '<button type="button" class="btn" data-bffslink="pref">The other way a cache line betrays you — prefetch pollution →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: coherence protocols maintain inclusion and exclusivity at line granularity, so the unit of sharing the hardware sees is the line, whatever the program\'s unit of sharing is. False sharing is coherence traffic — BusRdX transfers, flushes, invalidations — generated by accesses that are disjoint at word granularity and identical at line granularity; it is a pure performance pathology, invisible to any correctness check, which is why it is found with profilers and performance counters (cache-line transfer counts), not debuggers. The cures are all layout: pad or align hot per-thread data to a line of its own (alignas(64) in C++), or restructure the algorithm so each thread accumulates privately and the partial results are combined once — the second is the same idea as the first, trading a line of padding for a reduction at the end. The 4.9× here is a stated model on a two-CPU alternation, the worst case; real workloads interleave reads and longer runs, which dilute but never remove the effect.</p>';
+  const mesiElBF = $BF("mesiCard");
+  if (mesiElBF && mesiElBF.parentNode) mesiElBF.parentNode.insertBefore(fsSec, mesiElBF.nextSibling);
+  else { const ah = $BF("sys-cache"); if (ah && ah.parentNode) ah.parentNode.appendChild(fsSec); }
+  fsSec.querySelector("[data-bffslink='mesi']").addEventListener("click", () => { if (!clickMenuKeyBF("mesi-lab")) jumpBF("fsCard"); });
+  fsSec.querySelector("[data-bffslink='pref']").addEventListener("click", () => { if (!clickMenuKeyBF("cache-prefetch")) jumpBF("fsCard"); });
+  function fsReset() { fs.sim = fs.padded ? BF_FS_V.padded : BF_FS_V.shared; fs.other = fs.padded ? BF_FS_V.shared : BF_FS_V.padded; fs.idx = 0; }
+  function fsRender() {
+    const sim = fs.sim, done = fs.idx >= sim.steps.length;
+    const cur = done ? sim.steps[sim.steps.length - 1] : sim.steps[Math.max(0, fs.idx - 1)];
+    const hotV = !done && fs.idx > 0 ? cur.v : null;
+    const word = (label, sub, hot, dim) => '<div class="bf-word' + (hot ? " hot" : "") + (dim ? " dim" : "") + '">' + label + "<small>" + sub + "</small></div>";
+    let map = "";
+    if (!fs.padded) {
+      map = '<div class="bf-line"><span class="bf-linelab">line 0 (bytes 0–15)</span>' +
+        word("A", "word 0 · P0's counter", hotV === "A") + word("B", "word 1 · P1's counter", hotV === "B") +
+        word("—", "word 2 · unused", false, true) + word("—", "word 3 · unused", false, true) + "</div>";
+    } else {
+      map = '<div class="bf-line"><span class="bf-linelab">line 0 (bytes 0–15)</span>' +
+        word("A", "word 0 · P0's counter", hotV === "A") + word("—", "padding", false, true) + word("—", "padding", false, true) + word("—", "padding", false, true) + "</div>" +
+        '<div class="bf-line"><span class="bf-linelab">lines 1–3</span><div class="bf-word dim">· · · 48 bytes nobody touches · · ·</div></div>' +
+        '<div class="bf-line"><span class="bf-linelab">line 4 (bytes 64–79)</span>' +
+        word("B", "word 0 · P1's counter", hotV === "B") + word("—", "padding", false, true) + word("—", "padding", false, true) + word("—", "padding", false, true) + "</div>";
+    }
+    fsSec.querySelector("#bfF-map").innerHTML = map;
+    const snap = fs.idx === 0 ? (fs.padded ? { 0: ["I", "I"], 4: ["I", "I"] } : { 0: ["I", "I"] }) : cur.snap;
+    fsSec.querySelector("#bfF-states").innerHTML = Object.keys(snap).map(L =>
+      '<span class="bex-chip">line ' + L + ": P0 = <b>" + snap[L][0] + "</b> · P1 = <b>" + snap[L][1] + "</b></span>").join("");
+    const soFar = sim.steps.slice(0, fs.idx);
+    const cyc = fs.idx === 0 ? 0 : cur.cum, rdxSoFar = soFar.filter(x => x.bus.indexOf("BusRdX") === 0).length, hitsSoFar = soFar.filter(x => x.bus.indexOf("hit") === 0).length;
+    fsSec.querySelector("#bfF-counts").innerHTML =
+      '<div class="seq-cell"><b>' + cyc + "</b>cycles so far (this layout)</div>" +
+      '<div class="seq-cell"><b>' + rdxSoFar + "</b>BusRdX so far</div>" +
+      '<div class="seq-cell"><b>' + hitsSoFar + "</b>silent hits so far</div>" +
+      '<div class="seq-cell"><b>' + fs.other.cycles + "</b>cycles for all 16 writes, " + (fs.padded ? "shared" : "padded") + " layout</div>" +
+      (done ? '<div class="seq-cell"><b>' + sim.cycles + "</b>total — vs " + fs.other.cycles + " the other way</div>" : "");
+    fsSec.querySelector("#bfF-msg").textContent = fs.idx === 0
+      ? "Reset: both caches Invalid, A = 0, B = 0. Sixteen writes are queued — P0 and P1 alternating on their own counters. Step the first write."
+      : done
+        ? (fs.padded
+          ? "All 16 writes done: " + sim.cycles + " cycles — two cold BusRdX to claim the lines, then 14 silent hits. Same code, same data, same answers (A = " + sim.a + ", B = " + sim.b + "): only the addresses moved. Against the shared layout's " + fs.other.cycles + " cycles that is a " + (fs.other.cycles / sim.cycles).toFixed(1) + "× speedup bought with padding, not algorithm."
+          : "All 16 writes done: " + sim.cycles + " cycles, " + sim.rdx + " BusRdX, " + sim.hits + " hits — and the answers are A = " + sim.a + ", B = " + sim.b + ", exactly right. False sharing never corrupts anything; it makes two honest counters pay a line transfer for every increment. The padded layout runs the identical writes for " + fs.other.cycles + " cycles.")
+        : "Write " + fs.idx + " of 16 — P" + cur.cpu + " increments counter " + cur.v + (fs.padded ? " (line " + cur.line + ")" : " (word " + (cur.v === "A" ? 0 : 1) + " of line 0)") + ": " + cur.bus + " — " + cur.cost + " cycles. Running total " + cur.cum + ".";
+    fsSec.querySelector("#bfF-table").innerHTML =
+      '<table class="bex-table"><tr><th></th><th>Shared line</th><th>Padded</th></tr>' +
+      "<tr><td class='bex-l'>Cycles for 16 writes</td><td" + (!fs.padded ? ' class="bex-bad"' : "") + ">" + BF_FS_V.shared.cycles + "</td><td" + (fs.padded ? ' class="bex-good"' : "") + ">" + BF_FS_V.padded.cycles + "</td></tr>" +
+      "<tr><td class='bex-l'>BusRdX transfers</td><td>" + BF_FS_V.shared.rdx + "</td><td>" + BF_FS_V.padded.rdx + "</td></tr>" +
+      "<tr><td class='bex-l'>Silent M hits</td><td>" + BF_FS_V.shared.hits + "</td><td>" + BF_FS_V.padded.hits + "</td></tr>" +
+      "<tr><td class='bex-l'>Final answers</td><td>A = " + BF_FS_V.shared.a + ", B = " + BF_FS_V.shared.b + "</td><td>A = " + BF_FS_V.padded.a + ", B = " + BF_FS_V.padded.b + "</td></tr></table>" +
+      '<p style="font-size:13px">Both columns are measured by the simulator on the same 16 writes. The only difference between them is where two integers sit in memory.</p>';
+    fsSec.querySelector("#bfF-step").disabled = !fs.answered || done;
+    fsSec.querySelector("#bfF-layout").textContent = fs.padded ? "Layout: padded (a line each)" : "Layout: shared line (A and B adjacent)";
+  }
+  function fsLock() {
+    const dis = !fs.answered;
+    ["bfF-layout", "bfF-step", "bfF-run", "bfF-reset"].forEach(id => { const el = fsSec.querySelector("#" + id); if (el) el.disabled = dis; });
+  }
+  fsSec.querySelector("#bfF-layout").addEventListener("click", () => { fs.padded = !fs.padded; fsReset(); fsRender(); });
+  fsSec.querySelector("#bfF-step").addEventListener("click", () => { if (fs.idx < fs.sim.steps.length) fs.idx++; fsRender(); });
+  fsSec.querySelector("#bfF-run").addEventListener("click", () => { fs.idx = fs.sim.steps.length; fsRender(); });
+  fsSec.querySelector("#bfF-reset").addEventListener("click", () => { fsReset(); fsRender(); });
+  fsSec.querySelector("#bfF-verify").textContent = "Self-test at load: the simulator prices the shared layout at 660 cycles (16 BusRdX — 1 cold, 15 transfers — and 0 hits) and the padded layout at 134 cycles (2 BusRdX, 14 silent hits), with A = 8 and B = 8 in both. All " + (BF_FS_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__falseSharingCheck).";
+  const bfFsQs = [
+    { q: "Predict first: P0 and P1 each increment only their own counter, 8 times each, the counters in adjacent words of one line. How many of the 16 writes are plain silent cache hits?", opts: ["None — every write must steal the line back first: 16 BusRdX, 0 hits", "14 — only the two first writes miss", "8 — each CPU's writes hit once it owns the line"], a: 0,
+      why: "Ownership alternates with every write: P0's write leaves the line Modified in P0, so P1's write to the neighbouring word is a miss on a line it does not hold — BusRdX, flush, transfer. Then P0 is the one missing. The line changes hands 16 times for 16 writes; a hit needs two consecutive writes by the same CPU, and the alternation never allows one." },
+    { q: "Predict first: a profiler shows a multithreaded program spending its time on cache-line transfers, yet the threads provably share no data. The fix that addresses it is:", opts: ["Change the layout — pad or align each thread's hot data onto a cache line of its own; the algorithm and the data are untouched", "Add a lock around the counters — the transfers are a synchronisation problem", "Buy a bigger cache — more lines means less sharing"], a: 0,
+      why: "The sharing is an artefact of addresses, not of the program's logic, so the cure lives in the layout: padding moves B to a line P0 never touches, and the transfers fall from 16 to 2 while the final answers stay A = 8, B = 8. A lock would serialise the writes and keep the ping-pong; a bigger cache changes capacity, and this line would still be in two caches at once." }
+  ];
+  let bfFsQi = 0;
+  function askBfFsQ() {
+    const Q = bfFsQs[bfFsQi % bfFsQs.length];
+    fsSec.querySelector("#bfF-q").textContent = Q.q;
+    optBtnsBF(fsSec.querySelector("#bfF-opts"), Q.opts, (i, btn) => {
+      sayBF(fsSec.querySelector("#bfF-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!fs.answered) { fs.answered = true; fsLock(); fsRender(); }
+      fsSec.querySelector("#bfF-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  fsSec.querySelector("#bfF-newq").addEventListener("click", () => { bfFsQi++; askBfFsQ(); });
+  fsLock(); askBfFsQ(); fsRender();
+
+  /* ================================================================
+     3) LEVEL SHIFTING — the model. Stated levels: the Pi drives
+     3.3 / 0.0 V and its inputs promise VIH 2.0 / VIL 0.8 with an
+     absolute maximum of 3.8 V; 74LS TTL promises VIH 2.0 /
+     VIL 0.8; 74HC CMOS on a 5 V rail promises VIH 3.5 /
+     VIL 1.5. A wiring is judged by its two noise margins and,
+     where a receiver's absolute maximum exists, by whether the
+     incoming HIGH exceeds it. The divider case computes its
+     output from the resistor ratio.
+     ================================================================ */
+  const BF_PI = { voh: 3.3, vol: 0.0, vih: 2.0, vil: 0.8, absMax: 3.8 };
+  const BF_LS_TTL = { vih: 2.0, vil: 0.8 }, BF_HC = { vih: 3.5, vil: 1.5 };
+  function bfLsEval(vHigh, vLow, rx, absMax) {
+    const nmh = +(vHigh - rx.vih).toFixed(2), nml = +(rx.vil - vLow).toFixed(2);
+    let verdict = "ok";
+    if (absMax !== null && absMax !== undefined && vHigh > absMax) verdict = "damage";
+    else if (nmh < 0) verdict = "undefined";
+    return { vHigh, vLow, vih: rx.vih, vil: rx.vil, nmh, nml, verdict, over: absMax ? +(vHigh - absMax).toFixed(2) : 0 };
+  }
+  function bfLsDivider(vIn, rTopK, rBotK) { return vIn * rBotK / (rTopK + rBotK); }
+  function bfLsCases() {
+    return [
+      { id: "ls", label: "Pi → 74LS TTL input", from: "Raspberry Pi GPIO (3.3 V)", to: "74LS input, 5 V rail", ev: bfLsEval(BF_PI.voh, BF_PI.vol, BF_LS_TTL, null),
+        note: "Reads correctly, with room to spare: the Pi's 3.3 V HIGH clears the TTL threshold (2.0 V) by 1.3 V, and its 0.0 V LOW sits 0.8 V below VIL. This is why Pi-to-TTL projects simply work — TTL was designed in a 5 V world to accept anything over 2.0 V as a HIGH." },
+      { id: "hc", label: "Pi → 74HC CMOS input", from: "Raspberry Pi GPIO (3.3 V)", to: "74HC input, 5 V rail", ev: bfLsEval(BF_PI.voh, BF_PI.vol, BF_HC, null),
+        note: "The HIGH plateau (3.3 V) sits inside the undefined band (1.5–3.5 V): the datasheet promises nothing there. Most chips on most days read it as HIGH — which is exactly the danger. It works on your bench, at your temperature, with your chip; the HIGH noise margin is −0.2 V, negative, so any noise at all is spending money you do not have." },
+      { id: "shifted", label: "Pi → BSS138 shifter → 74HC", from: "Pi, through a BSS138 shifter", to: "74HC input, 5 V rail", ev: bfLsEval(5.0, 0.0, BF_HC, null),
+        note: "The shifter's high side is pulled up to the 5 V rail, so the HC input sees a full 5.0 V HIGH: margins 1.5 V on the HIGH and 1.5 V on the LOW. The BSS138 circuit is bidirectional — the same two resistors and one transistor carry signals back the other way — which the return path on this card needs." },
+      { id: "back", label: "74HC output → Pi input, direct", from: "74HC output, 5 V rail", to: "Raspberry Pi GPIO input", ev: bfLsEval(5.0, 0.0, BF_PI, BF_PI.absMax),
+        note: "Damage territory: the 74HC output drives 5.0 V into a pin whose absolute maximum is 3.8 V — 1.2 V over the limit, on every HIGH, forever. No software setting fixes this; the pin's protection diode conducts, and the pin, then the SoC, suffers. This is the one wiring on the card that costs hardware instead of correctness." },
+      { id: "divider", label: "74HC output → divider → Pi", from: "74HC output, via 1.8 kΩ / 3.3 kΩ", to: "Raspberry Pi GPIO input", ev: bfLsEval(bfLsDivider(5, 1.8, 3.3), 0.0, BF_PI, BF_PI.absMax),
+        note: "The divider scales the 5.0 V HIGH by 3.3 / (1.8 + 3.3): 5.0 × 3.3 / 5.1 = 3.24 V at the pin — under the 3.3 V rail, and over the Pi's 2.0 V HIGH threshold with 1.24 V of margin. One-way only: a divider cannot carry a signal from the Pi back out. For a 5 V TX line into a Pi RX pin it is the two-resistor fix; for two-way traffic, use the shifter." }
+    ];
+  }
+  function bfLsVerify() {
+    const cs = {}; bfLsCases().forEach(c => cs[c.id] = c.ev);
+    return { cases: cs,
+      pass: cs.ls.nmh === 1.3 && cs.ls.nml === 0.8 && cs.ls.verdict === "ok" &&
+        cs.hc.nmh === -0.2 && cs.hc.nml === 1.5 && cs.hc.verdict === "undefined" &&
+        cs.shifted.nmh === 1.5 && cs.shifted.nml === 1.5 && cs.shifted.verdict === "ok" &&
+        cs.back.verdict === "damage" && cs.back.over === 1.2 &&
+        cs.divider.vHigh.toFixed(2) === "3.24" && cs.divider.nmh === 1.24 && cs.divider.verdict === "ok" };
+  }
+  const BF_LS_V = bfLsVerify();
+  window.__levelShift = { cases: bfLsCases, eval: bfLsEval, divider: bfLsDivider, verify: bfLsVerify };
+
+  /* ================================================================
+     CARD — level-shift, after hbCard.
+     ================================================================ */
+  const lsCasesBF = bfLsCases();
+  const ls = { caseIdx: 1, answered: false };
+  const lsSec = document.createElement("section");
+  lsSec.className = "card stage-card"; lsSec.id = "lsCard"; lsSec.style.marginTop = "16px";
+  lsSec.innerHTML =
+    '<span class="stage-tag">Boards · Interfacing</span>' +
+    "<h2>Level shifting — when 3.3 V meets 5 V</h2>" +
+    '<p class="what">Your bench holds two voltage worlds: the <b>Raspberry Pi speaks 3.3 V</b>, the Arduino and a shelf of 74-series logic speak <b>5 V</b>, and the wires between them do not translate. Whether a signal survives the crossing is decided by four numbers per chip — the <b>noise-margin</b> arithmetic from the Concepts area: a driver promises a HIGH of at least V<sub>OH</sub> and a LOW of at most V<sub>OL</sub>; a receiver promises to read HIGH at V<sub>IH</sub> and LOW at V<sub>IL</sub>, and promises <i>nothing</i> in between. The levels here are stated, not hidden: the Pi drives <b>3.3 / 0.0 V</b>; <b>74LS TTL</b> promises V<sub>IH</sub> 2.0, V<sub>IL</sub> 0.8; <b>74HC CMOS</b> on a 5 V rail promises V<sub>IH</sub> 3.5, V<sub>IL</sub> 1.5; the <b>Pi\'s own inputs</b> promise V<sub>IH</sub> 2.0, V<sub>IL</sub> 0.8 — and an <b>absolute maximum of 3.8 V</b>, because its pins are not 5 V tolerant. Five wirings, each computed from those numbers and drawn on the scope against its receiver\'s thresholds. Two of the five are the bench mistakes that matter: one fails quietly and intermittently, and one fails permanently.</p>' +
+    '<div class="tool-controls" id="bfL-cases"></div>' +
+    '<div id="bfL-scope"></div>' +
+    '<div class="seq-state" id="bfL-margins" style="margin-top:8px" aria-live="polite"></div>' +
+    '<div class="ac-trace" id="bfL-msg" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bfL-verify" aria-live="polite"></div>' +
+    '<div class="bex-check"><h3>Before you power it — pin check</h3><ul>' +
+    "<li>Pi pins are NOT 5 V tolerant: never wire a 5 V output — a 74HC output, an Arduino TX pin, a shifter's high side — straight into a Pi GPIO. Divider or shifter on every line that talks back to the Pi.</li>" +
+    "<li>74HC on a 5 V rail needs 3.5 V to promise a HIGH. A 3.3 V signal lands in the undefined band: it will work on your bench today and fail on a hot day or with the next chip. The one-chip fix is 74HCT — CMOS with TTL thresholds (2.0 V), built for exactly this crossing.</li>" +
+    "<li>One ground, always: the Pi's ground and the 5 V supply's ground must be joined, or '3.3 V' and '5 V' are measured against different zeroes and mean nothing.</li>" +
+    "<li>On a BSS138 shifter, each side's pull-up goes to that side's own rail — low side to 3.3 V, high side to 5 V. Swapping them back-feeds 5 V into the Pi's 3.3 V rail.</li></ul></div>" +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bfL-q"></span><span id="bfL-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bfL-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bfL-newq">New question</button>' +
+    '<button type="button" class="btn" data-bflslink="noise">The arithmetic underneath — noise margins →</button>' +
+    '<button type="button" class="btn" data-bflslink="cmos">Where the thresholds come from — the CMOS gate lab →</button>' +
+    '<button type="button" class="btn" data-bflslink="pi">The 3.3 V side — the Raspberry Pi board →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: V<sub>IH</sub> and V<sub>IL</sub> are guarantees over supply, temperature and process — a receiver is only obliged to read a level outside the undefined band, and a system is only as sound as its smallest noise margin, NM<sub>H</sub> = V<sub>OH</sub> − V<sub>IH</sub> and NM<sub>L</sub> = V<sub>IL</sub> − V<sub>OL</sub>, each of which must be positive with room for the noise the wire actually picks up. The BSS138 shifter works because the transistor\'s gate sits at the low rail (3.3 V): with both sides high, the FET is off and each side\'s pull-up holds its own rail; when either side is pulled low, the FET conducts (or its body diode starts the conduction) and drags the other side down with it — bidirectional, no direction pin, which is why it is the standard I²C crossing. A divider, by contrast, is a one-way ratio: it scales what arrives and cannot source a return signal, and its ratio is only exact into the near-infinite impedance of a CMOS input. Absolute maximum ratings are a different species of limit from thresholds: crossing V<sub>IH</sub> costs you a guarantee, crossing the absolute maximum costs you the pin.</p>';
+  const hbElBF = $BF("hbCard");
+  if (hbElBF && hbElBF.parentNode) hbElBF.parentNode.insertBefore(lsSec, hbElBF.nextSibling);
+  else { const am = $BF("advModulation"); if (am) am.appendChild(lsSec); }
+  lsSec.querySelector("[data-bflslink='noise']").addEventListener("click", () => { if (!clickMenuKeyBF("concept-noise")) jumpBF("lsCard"); });
+  lsSec.querySelector("[data-bflslink='cmos']").addEventListener("click", () => { if (!clickMenuKeyBF("cmos-lab")) jumpBF("lsCard"); });
+  lsSec.querySelector("[data-bflslink='pi']").addEventListener("click", () => { if (!clickMenuKeyBF("comp-pi")) jumpBF("lsCard"); });
+  const bfLCasesEl = lsSec.querySelector("#bfL-cases");
+  lsCasesBF.forEach((c, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = c.label; b.dataset.case = c.id;
+    b.setAttribute("aria-pressed", i === ls.caseIdx ? "true" : "false");
+    b.addEventListener("click", () => { ls.caseIdx = i; bfLCasesEl.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); lsRender(); });
+    bfLCasesEl.appendChild(b);
+  });
+  function lsRender() {
+    const c = lsCasesBF[ls.caseIdx], ev = c.ev;
+    const X0 = 70, X1 = 500, Y = v => 218 - v * 34;
+    const col = ev.verdict === "ok" ? "#16a34a" : ev.verdict === "damage" ? "var(--red)" : "#b45309";
+    const band = '<rect x="' + X0 + '" y="' + Y(ev.vih) + '" width="' + (X1 - X0) + '" height="' + (Y(ev.vil) - Y(ev.vih)) + '" fill="#b45309" opacity="0.14"/>';
+    const thLine = (v, lab, red) => '<line x1="' + X0 + '" y1="' + Y(v) + '" x2="' + X1 + '" y2="' + Y(v) + '" stroke="' + (red ? "var(--red)" : "var(--muted)") + '" stroke-width="1.4" stroke-dasharray="5 4"/>' +
+      '<text x="' + (X0 - 6) + '" y="' + (Y(v) + 4) + '" text-anchor="end" font-size="11.5" fill="' + (red ? "var(--red)" : "var(--muted)") + '">' + lab + "</text>";
+    const wave = "M " + X0 + " " + Y(ev.vLow) + " L 190 " + Y(ev.vLow) + " L 190 " + Y(ev.vHigh) + " L 350 " + Y(ev.vHigh) + " L 350 " + Y(ev.vLow) + " L " + X1 + " " + Y(ev.vLow);
+    lsSec.querySelector("#bfL-scope").innerHTML =
+      '<svg class="bex-svg" viewBox="0 0 520 240" role="img" aria-label="Oscilloscope trace of the signal against the receiver thresholds">' +
+      band + thLine(ev.vih, "VIH " + ev.vih.toFixed(1) + " V") + thLine(ev.vil, "VIL " + ev.vil.toFixed(1) + " V") +
+      (c.id === "back" ? thLine(BF_PI.absMax, "abs max " + BF_PI.absMax.toFixed(1) + " V", true) : "") +
+      '<line x1="' + X0 + '" y1="' + Y(0) + '" x2="' + X1 + '" y2="' + Y(0) + '" stroke="var(--text)" stroke-width="1.6"/>' +
+      '<path d="' + wave + '" fill="none" stroke="' + col + '" stroke-width="2.6"/>' +
+      '<text x="270" y="' + (Y(ev.vHigh) - 8) + '" text-anchor="middle" font-size="12.5" font-weight="700" fill="' + col + '">HIGH plateau: ' + ev.vHigh.toFixed(2) + " V</text>" +
+      '<text x="270" y="' + (Y(ev.vil) + 16) + '" text-anchor="middle" font-size="11.5" fill="var(--muted)">the shaded band is undefined: no promise either way</text>' +
+      '<text x="' + X0 + '" y="236" font-size="11.5" fill="var(--muted)">' + c.from + " → " + c.to + "</text></svg>";
+    lsSec.querySelector("#bfL-margins").innerHTML =
+      '<div class="seq-cell"><b>' + ev.nmh.toFixed(2) + " V</b>noise margin, HIGH (NM<sub>H</sub>)</div>" +
+      '<div class="seq-cell"><b>' + ev.nml.toFixed(2) + " V</b>noise margin, LOW (NM<sub>L</sub>)</div>" +
+      '<div class="seq-cell"><b>' + (ev.verdict === "ok" ? "✓ reads correctly" : ev.verdict === "damage" ? "✗ over the absolute maximum" : "✗ inside the undefined band") + "</b>verdict from the stated levels</div>";
+    lsSec.querySelector("#bfL-msg").textContent = c.note;
+  }
+  function lsLock() {
+    const dis = !ls.answered;
+    bfLCasesEl.querySelectorAll("button").forEach(b => b.disabled = dis);
+  }
+  lsSec.querySelector("#bfL-verify").textContent = "Self-test at load: all five wirings computed from the stated levels — Pi → 74LS margins 1.3 / 0.8 V (works); Pi → 74HC HIGH margin −0.2 V (undefined band); through the shifter 1.5 / 1.5 V; 5 V direct into the Pi 1.2 V over its absolute maximum; through the divider 3.24 V at the pin, margin 1.24 V. All " + (BF_LS_V.pass ? "checks pass" : "CHECKS FAILED") + " (window.__levelShiftCheck).";
+  const bfLsQs = [
+    { q: "Predict first: a Pi GPIO drives a 74HC input on a 5 V rail. The Pi's HIGH is 3.3 V; the HC input only promises to read HIGH at 3.5 V or more. On the bench it works every time you test it. The correct statement is:", opts: ["It is inside the undefined band: the HIGH noise margin is −0.2 V, so temperature, noise or a different chip can flip it — working today is not a guarantee", "It is a valid HIGH — 3.3 V is more than half of 5 V, and CMOS reads the majority", "It works, so the datasheet figure is conservative padding and can be ignored"], a: 0,
+      why: "Between VIL (1.5 V) and VIH (3.5 V) the datasheet makes no promise at all: a given chip has some real threshold in that band, set by its manufacture and its temperature, and your sample happens to sit below 3.3 V. The margin being negative is the whole content of the warning — the system has no budget left for the noise every real wire carries." },
+    { q: "Predict first: a 5 V Arduino TX line has to feed a Pi RX pin. From the parts bin, the safe cheap fix is:", opts: ["A two-resistor divider, 1.8 kΩ over 3.3 kΩ: 5.0 V in, 3.24 V at the pin — under the rail, over the Pi's HIGH threshold", "Wire it direct — the Pi is probably 5 V tolerant on its data pins", "Power the Arduino from 3.3 V so its TX matches — the board will run fine and nothing else changes"], a: 0,
+      why: "The Pi's pins are not 5 V tolerant — 5.0 V is 1.2 V over the 3.8 V absolute maximum, and that limit is about damage, not interpretation. The divider's ratio 3.3 / 5.1 scales the HIGH to 3.24 V: safely below 3.3 V, comfortably above the 2.0 V the Pi needs to read a HIGH. Running the Arduino at 3.3 V under-volts a board designed for 5 V logic and its own thresholds." }
+  ];
+  let bfLsQi = 0;
+  function askBfLsQ() {
+    const Q = bfLsQs[bfLsQi % bfLsQs.length];
+    lsSec.querySelector("#bfL-q").textContent = Q.q;
+    optBtnsBF(lsSec.querySelector("#bfL-opts"), Q.opts, (i, btn) => {
+      sayBF(lsSec.querySelector("#bfL-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!ls.answered) { ls.answered = true; lsLock(); lsRender(); }
+      lsSec.querySelector("#bfL-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  lsSec.querySelector("#bfL-newq").addEventListener("click", () => { bfLsQi++; askBfLsQ(); });
+  lsLock(); askBfLsQ(); lsRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBF(groupName, afterKey, spec) {
+    const list = $BF("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BF("menuPanel"); if (p) p.hidden = true; const mb = $BF("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBF("Computer Architecture", "riscv-callconv", {
+    key: "riscv-trap", label: "RISC-V traps & exceptions — ecall, mepc and mret",
+    hint: "An ecall diverts the RISC-V program into its handler: mepc, mcause and the privilege jump, stepped — then the handler that forgets to advance mepc and traps forever",
+    search: "riscv trap exception ecall mret mepc mcause mtvec handler privilege mode u-mode m-mode system call environment call synchronous trap patterson hennessy simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBF("trapCard"); }
+  });
+  addMenuItemBF("Computer Architecture", "mesi-lab", {
+    key: "false-sharing", label: "False sharing — two counters, one line, 660 cycles",
+    hint: "Two CPUs write different words in the same cache line and steal it 16 times for 660 cycles; pad the words onto lines of their own and the same writes cost 134",
+    search: "false sharing cache line ping pong mesi busrdx transfer coherence miss padding alignment performance multicore two cpus counters simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBF("fsCard"); }
+  });
+  addMenuItemBF("Boards, Modulation & Projects", "h-bridge", {
+    key: "level-shift", label: "Level shifting — when 3.3 V meets 5 V",
+    hint: "A Pi's 3.3 V HIGH is comfortable into TTL, undefined into 5 V CMOS, and fixed by a BSS138 shifter — and a 5 V output into a Pi pin is the mistake that costs hardware",
+    search: "level shifting shifter bss138 3.3v 5v ttl cmos vih vil vol voh noise margin raspberry pi gpio arduino voltage divider 74hc 74hct interfacing bench simulator lab",
+    level: "intermediate", go: () => { setTopArea("advanced"); syncRail("advanced"); const pb = document.querySelector('#advPicker [data-adv="modulation"]'); if (pb) pb.click(); jumpBF("lsCard"); }
+  });
+  (function rebuildCountsBF() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBF = { total, counts };
+  })();
+  try {
+    window.__riscvTrapCheck = BF_TR_V;
+    window.__falseSharingCheck = BF_FS_V;
+    window.__levelShiftCheck = BF_LS_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBFSelfTest = {
+    riscvTrap: { pass: BF_TR_V.pass, steps: BF_TR_V.ok.steps, a0: BF_TR_V.ok.final.a0, traps: BF_TR_V.ok.final.traps, buggyTraps: BF_TR_V.bg.final.traps, buggyA0: BF_TR_V.bg.final.a0 },
+    falseSharing: { pass: BF_FS_V.pass, sharedCycles: BF_FS_V.shared.cycles, paddedCycles: BF_FS_V.padded.cycles, sharedRdx: BF_FS_V.shared.rdx, paddedHits: BF_FS_V.padded.hits },
+    levelShift: { pass: BF_LS_V.pass, lsNmh: BF_LS_V.cases.ls.nmh, hcNmh: BF_LS_V.cases.hc.nmh, shiftedNmh: BF_LS_V.cases.shifted.nmh, backVerdict: BF_LS_V.cases.back.verdict, dividerV: BF_LS_V.cases.divider.vHigh },
+    counts: window.__countsBF,
+    pass: BF_TR_V.pass && BF_FS_V.pass && BF_LS_V.pass &&
+      !!$BF("trapCard") && !!$BF("fsCard") && !!$BF("lsCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="riscv-trap"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="false-sharing"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="level-shift"]')
+  };
+})();
+</script>
