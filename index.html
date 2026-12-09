@@ -42461,3 +42461,931 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BG — superscalar RISC-V, SPI EEPROM, op-amp integrator ===== */
+.bgx-pipewrap{overflow-x:auto}
+.bgx-trace{margin-top:10px}
+.bgx-z{stroke-dasharray:3 3;opacity:.55}
+</style>
+
+<script>
+/* ================================================================
+   ROUND BG — three new labs:
+   1) riscv-superscalar — "Superscalar — two a cycle, one ALU"
+      (Computer Architecture, card after pipeCard, menu after
+      riscv-pipe). The pipeline lab's machine widened to two:
+      two fetched, decoded and moved per cycle, forwarding as
+      before, branches still resolved in EX — but only ONE ALU,
+      with loads, stores and branches sharing a second lane (the
+      load/store unit's address adder doubles as the branch
+      comparator, the small-core economy). The simulator is the
+      pipeline lab's own mechanics generalised to width 2, and at
+      width 1 it reproduces the pipeline lab exactly: sum 1..10
+      in 68 cycles, 0 stalls, 20 flushed. At width 2 the same
+      program takes 58 cycles — a real gain, honestly capped:
+      13 times the second instruction of a pair waits in ID
+      because both need the ALU (a structural hazard forwarding
+      cannot fix), 21 fetched instructions are discarded by the
+      10 taken branches, and the add-after-addi dependency chain
+      serialises the loop body no matter the width. IPC on the
+      sum is 44/58 = 0.76. A second program — sixteen independent
+      instructions alternating ALU and memory work — shows what
+      width is for: 20 cycles single-issue, 12 dual, IPC 1.33.
+      A two-instruction microscope isolates the structural rule:
+      addi+addi costs 6 cycles dual (the same as single — the
+      pair never forms), addi+lw costs 5 against single's 6.
+   2) spi-eeprom — "SPI EEPROM — a 25LC chip, byte by byte"
+      (Boards, Modulation & Projects, card after protoCard,
+      menu after proto-sim). The protocol simulator showed SPI
+      moving a byte; this lab makes the byte mean something.
+      A 25LC-series serial EEPROM behind the four wires: WREN
+      (0x06) sets the write-enable latch, WRITE (0x02) + address
+      + data stores a byte only while the latch is set, READ
+      (0x03) + address clocks a byte back out, RDSR (0x05) reads
+      the status register where the latch is visible. The wire
+      traces are built first and the decode is read back off
+      them, as in the protocol simulator; MISO is drawn floating
+      (dashed) whenever the chip is not driving it, which is
+      most of the time — including the wrong-opcode transaction
+      (0xFF), where the chip ignores the frame entirely and the
+      "data" a careless master would record is only the pull-up.
+      WRITE without WREN is the second trap: a perfectly formed
+      frame the chip silently discards. The device is stateful
+      across transactions until reset: write 0xA6 to 0x0010,
+      read it back, watch RDSR's WEL bit clear after the write.
+   3) opamp-integrator — "Op-amp integrator — the triangle is
+      an integral, and so is the drift" (Logic & Circuits, card
+      after opampCard, menu after op-amp). The op-amp lab's
+      amplifier with the feedback resistor replaced by a
+      capacitor: on the same single 5 V supply, the non-inverting
+      input biased at 2.5 V, R = 10 kohm, C = 50 uF, RC = 0.5 s.
+      A +-1 V square wave in integrates to a triangle between
+      1.5 V and 3.5 V (slope = 1 V / RC = 2 V/s, one half-period
+      of swing each way) — computed by stepping the integral,
+      not drawn from a formula for triangles. Add DC offset at
+      the input and the integral of the offset is a ramp: at
+      +0.1 V the whole triangle walks down 0.4 V per period
+      (2.3 V at the 6 s mark, from a 3.5 V start); at +0.2 V it
+      walks 0.8 V per period and pins itself against the 0 V
+      rail inside the window. That is the failure mode every
+      real integrator has, and the reason practical integrators
+      add a feedback resistor or a reset switch.
+   Everything loads paused; every lab's controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBG() {
+  const $BG = id => document.getElementById(id);
+  function jumpBG(id) { const el = id && $BG(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBG(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBG(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBG(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  const hxBG = (v, w) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(w, "0");
+
+  /* ================================================================
+     1) SUPERSCALAR — the model. Fresh copies of the pipeline
+     lab's RV32I subset (encoders, decoder, executor), then its
+     cycle-stepped pipeline generalised from one lane to a width:
+     stages hold up to `width` instructions, EX entry needs a
+     free execution unit — one ALU (add/sub/addi) and one
+     memory/branch lane (loads, stores, branch compares) — and
+     the data memory still accepts one load/store per cycle.
+     Forwarding rules are the pipeline lab's: an ALU result is
+     forwardable one cycle after its EX, a load's data two
+     cycles after its EX. At width 1 the machine is the pipeline
+     lab's, and the self-test holds it to 68 / 0 / 20.
+     ================================================================ */
+  const BG_OPC = { OPI: 0x13, OP: 0x33, LD: 0x03, ST: 0x23, BR: 0x63 };
+  function bgEncI(imm, rs1, f3, rd, op) { return (((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function bgEncR(f7, rs2, rs1, f3, rd, op) { return ((f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op) >>> 0; }
+  function bgEncS(imm, rs2, rs1, f3, op) { return ((((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | op) >>> 0; }
+  function bgEncB(imm, rs2, rs1, f3, op) {
+    return ((((imm >> 12) & 1) << 31) | (((imm >> 5) & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (((imm >> 1) & 0xF) << 8) | (((imm >> 11) & 1) << 7) | op) >>> 0;
+  }
+  function bgDec(w) {
+    const op = w & 0x7F, rd = (w >> 7) & 0x1F, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 0x1F, rs2 = (w >> 20) & 0x1F, f7 = (w >>> 25) & 0x7F;
+    let imm = null;
+    if (op === BG_OPC.OPI || op === BG_OPC.LD) { imm = (w >> 20) & 0xFFF; if (imm & 0x800) imm -= 0x1000; }
+    else if (op === BG_OPC.ST) { imm = (((w >>> 25) & 0x7F) << 5) | ((w >> 7) & 0x1F); if (imm & 0x800) imm -= 0x1000; }
+    else if (op === BG_OPC.BR) { imm = (((w >>> 31) & 1) << 12) | (((w >>> 7) & 1) << 11) | (((w >>> 25) & 0x3F) << 5) | (((w >>> 8) & 0xF) << 1); if (imm & 0x1000) imm -= 0x2000; }
+    return { op, rd, f3, rs1, rs2, f7, imm };
+  }
+  function bgKind(d) {
+    if (d.op === BG_OPC.OP) return "rtype";
+    if (d.op === BG_OPC.OPI) return "itype";
+    if (d.op === BG_OPC.LD) return "load";
+    if (d.op === BG_OPC.ST) return "store";
+    if (d.op === BG_OPC.BR) return "branch";
+    return "unknown";
+  }
+  function bgAsmText(d) {
+    const r = n => "x" + n;
+    switch (bgKind(d)) {
+      case "rtype": return (d.f7 === 0x20 ? "sub " : "add ") + r(d.rd) + ", " + r(d.rs1) + ", " + r(d.rs2);
+      case "itype": return "addi " + r(d.rd) + ", " + r(d.rs1) + ", " + d.imm;
+      case "load": return "lw " + r(d.rd) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "store": return "sw " + r(d.rs2) + ", " + d.imm + "(" + r(d.rs1) + ")";
+      case "branch": return "beq " + r(d.rs1) + ", " + r(d.rs2) + ", " + (d.imm >= 0 ? "+" : "") + d.imm;
+      default: return "??";
+    }
+  }
+  function bgRunWords(words, cap) {
+    const byAddr = {}; words.forEach((w, i) => byAddr[i * 4] = w);
+    const regs = new Array(32).fill(0), mem = {};
+    let pc = 0, steps = 0; const trace = [];
+    while (byAddr[pc] !== undefined && steps < (cap || 1000)) {
+      const w = byAddr[pc], d = bgDec(w), kind = bgKind(d);
+      const aVal = regs[d.rs1];
+      const bVal = (kind === "rtype" || kind === "branch") ? regs[d.rs2] : d.imm;
+      let alu, zero = false;
+      if (kind === "rtype") alu = d.f7 === 0x20 ? aVal - bVal : aVal + bVal;
+      else if (kind === "branch") { alu = aVal - bVal; zero = alu === 0; }
+      else alu = aVal + bVal;
+      alu = alu | 0;
+      let memAddr = null, memVal = null, wbReg = null, wbVal = null;
+      if (kind === "load") { memAddr = alu; memVal = mem[alu] || 0; wbReg = d.rd; wbVal = memVal; }
+      else if (kind === "store") { memAddr = alu; memVal = regs[d.rs2]; mem[alu] = memVal; }
+      else if (kind === "rtype" || kind === "itype") { wbReg = d.rd; wbVal = alu; }
+      if (wbReg !== null && wbReg !== 0) regs[wbReg] = wbVal;
+      regs[0] = 0;
+      const taken = kind === "branch" && zero;
+      const next = taken ? pc + d.imm : pc + 4;
+      trace.push({ pc, word: w, asm: bgAsmText(d), d, kind, aVal, bVal, alu, zero, memAddr, memVal, wbReg, wbVal, taken, next });
+      pc = next; steps++;
+    }
+    return { regs, mem, steps, trace, halted: byAddr[pc] === undefined };
+  }
+  const BG_SUM_WORDS = [0x00000293, 0x00000313, 0x00A00393, 0x00130313, 0x006282B3, 0x00730463, 0xFE000AE3, 0x02502023, 0x02002483];
+  const BG_BLOCK_WORDS = (() => {
+    const ws = [];
+    for (let k = 0; k < 8; k++) { ws.push(bgEncI(10 * (k + 1), 0, 0, 5 + 2 * k, BG_OPC.OPI)); ws.push(bgEncI(4 * k, 0, 2, 6 + 2 * k, BG_OPC.LD)); }
+    return ws;
+  })();
+  const BG_PAIRS_WORDS = [bgEncI(1, 0, 0, 5, BG_OPC.OPI), bgEncI(2, 0, 0, 6, BG_OPC.OPI)];
+  const BG_PAIRP_WORDS = [bgEncI(1, 0, 0, 5, BG_OPC.OPI), bgEncI(0, 0, 2, 6, BG_OPC.LD)];
+  function bgSourcesFor(d, kind) {
+    if (kind === "rtype" || kind === "store" || kind === "branch") return [d.rs1, d.rs2];
+    if (kind === "itype" || kind === "load") return [d.rs1];
+    return [];
+  }
+  const bgClassOf = inst => (inst.kind === "rtype" || inst.kind === "itype") ? "alu" : "lsu";
+  const bgIsMem = inst => inst.kind === "load" || inst.kind === "store";
+  function bgPipeSim(words, width, cycleCap) {
+    const fun = bgRunWords(words, 1000);
+    const trace = fun.trace;
+    const byAddr = {}; words.forEach((w, i) => byAddr[i * 4] = w);
+    let cycle = 0, fetchPC = 0, lastReal = -1;
+    let sIF = [], sID = [], sEX = [], sMEM = [], sWB = [];
+    const instances = [], retired = [];
+    let flushedCount = 0, aluConflicts = 0, dualExCycles = 0;
+    function createInst(pc) {
+      const w = byAddr[pc], d = bgDec(w), kind = bgKind(d);
+      const real = lastReal + 1 < trace.length && trace[lastReal + 1].pc === pc;
+      const inst = { pc, word: w, asm: bgAsmText(d), d, kind, srcs: bgSourcesFor(d, kind),
+        wr: (kind === "rtype" || kind === "itype" || kind === "load") ? d.rd : null,
+        real, traceIdx: real ? lastReal + 1 : -1, exCycle: 0, log: {}, stalls: 0, flushed: false,
+        taken: real ? !!trace[lastReal + 1].taken : false, nextPC: real ? trace[lastReal + 1].next : pc + 4, retireCycle: 0 };
+      if (real) lastReal++;
+      instances.push(inst);
+      return inst;
+    }
+    function writerOf(inst, reg) {
+      for (let i = instances.indexOf(inst) - 1; i >= 0; i--) { const o = instances[i]; if (o.real && o.wr === reg) return o; }
+      return null;
+    }
+    function ready(inst, exC) {
+      for (const r of inst.srcs) {
+        if (r === 0) continue;
+        const w = writerOf(inst, r);
+        if (!w) continue;
+        if (!w.exCycle) return false;
+        if (exC < w.exCycle + (w.kind === "load" ? 2 : 1)) return false;
+      }
+      return true;
+    }
+    function step() {
+      if (retired.length >= trace.length && !sIF.length && !sID.length && !sEX.length && !sMEM.length && !sWB.length) return false;
+      if (cycle >= (cycleCap || 5000)) return false;
+      cycle++;
+      const oIF = sIF, oID = sID, oEX = sEX, oMEM = sMEM;
+      let nWB = oMEM, nMEM = [], nEX = [], nID = [], nIF = [];
+      const bIdx = oEX.findIndex(x => x.kind === "branch" && x.taken);
+      if (bIdx >= 0) {
+        oEX.slice(bIdx + 1).concat(oID, oIF).forEach(x => { x.flushed = true; flushedCount++; });
+        nMEM = oEX.slice(0, bIdx + 1);
+        fetchPC = oEX[bIdx].nextPC;
+        while (nIF.length < width && byAddr[fetchPC] !== undefined) { nIF.push(createInst(fetchPC)); fetchPC += 4; }
+      } else {
+        let memUsed = false; const exStay = [];
+        oEX.forEach(inst => {
+          if (bgIsMem(inst) && memUsed) exStay.push(inst);
+          else { nMEM.push(inst); if (bgIsMem(inst)) memUsed = true; }
+        });
+        nEX = exStay.slice();
+        const usedCount = {};
+        nEX.forEach(i => { const c = bgClassOf(i); usedCount[c] = (usedCount[c] || 0) + 1; });
+        const idStay = [];
+        for (const inst of oID) {
+          const c = bgClassOf(inst);
+          if (nEX.length >= width) { idStay.push(inst); inst.stalls++; continue; }
+          if ((usedCount[c] || 0) >= 1) { idStay.push(inst); inst.stalls++; if (c === "alu") aluConflicts++; continue; }
+          if (!ready(inst, cycle)) { idStay.push(inst); inst.stalls++; continue; }
+          inst.exCycle = cycle; nEX.push(inst); usedCount[c] = (usedCount[c] || 0) + 1;
+        }
+        nID = idStay;
+        for (const inst of oIF) { if (nID.length < width) nID.push(inst); else nIF.push(inst); }
+        while (nIF.length < width && byAddr[fetchPC] !== undefined) { nIF.push(createInst(fetchPC)); fetchPC += 4; }
+      }
+      if (nEX.length === 2) dualExCycles++;
+      const stalledSet = new Set(nID.filter(i => oID.indexOf(i) >= 0));
+      sIF = nIF; sID = nID; sEX = nEX; sMEM = nMEM; sWB = nWB;
+      nIF.forEach(i => { i.log[cycle] = "F"; });
+      nID.forEach(i => { i.log[cycle] = stalledSet.has(i) ? "d" : "D"; });
+      nEX.forEach(i => { i.log[cycle] = "X"; });
+      nMEM.forEach(i => { i.log[cycle] = "M"; });
+      nWB.forEach(i => { i.log[cycle] = "W"; i.retireCycle = cycle; retired.push(i); });
+      return true;
+    }
+    function runAll() { let g = 0; while (g++ < (cycleCap || 5000)) { if (!step()) break; if (retired.length >= trace.length && trace.length > 0 && !sIF.length && !sID.length && !sEX.length && !sMEM.length) break; } return totals(); }
+    function totals() {
+      const stallSum = retired.reduce((s, x) => s + x.stalls, 0);
+      const lastRet = retired.length ? retired[retired.length - 1].retireCycle : 0;
+      return { cycles: retired.length === trace.length && trace.length ? lastRet : cycle, retiredCount: retired.length,
+        stalls: stallSum, flushed: flushedCount, instances, retired, trace, fun,
+        aluConflicts, dualExCycles, ipc: retired.length && cycle ? +(retired.length / (retired.length === trace.length && trace.length ? lastRet : cycle)).toFixed(3) : 0,
+        complete: retired.length === trace.length && trace.length > 0 };
+    }
+    return { step, runAll, totals, state: () => ({ cycle, sIF, sID, sEX, sMEM, sWB }) };
+  }
+  function bgStreamOk(t) { return JSON.stringify(t.retired.map(x => x.pc)) === JSON.stringify(t.trace.map(e => e.pc)); }
+  function bgSupVerify() {
+    const s1 = bgPipeSim(BG_SUM_WORDS, 1).runAll(), s2 = bgPipeSim(BG_SUM_WORDS, 2).runAll();
+    const b1 = bgPipeSim(BG_BLOCK_WORDS, 1).runAll(), b2 = bgPipeSim(BG_BLOCK_WORDS, 2).runAll();
+    const ps1 = bgPipeSim(BG_PAIRS_WORDS, 1).runAll(), ps2 = bgPipeSim(BG_PAIRS_WORDS, 2).runAll();
+    const pp1 = bgPipeSim(BG_PAIRP_WORDS, 1).runAll(), pp2 = bgPipeSim(BG_PAIRP_WORDS, 2).runAll();
+    const fin = t => t.complete && t.fun.halted && t.fun.regs[5] === 55 && t.fun.regs[6] === 10 && t.fun.regs[7] === 10 && t.fun.regs[9] === 55 && t.fun.mem[32] === 55;
+    return { s1, s2, b1, b2, ps1, ps2, pp1, pp2,
+      pass: s1.cycles === 68 && s1.stalls === 0 && s1.flushed === 20 && fin(s1) &&
+        s2.cycles === 58 && s2.stalls === 14 && s2.flushed === 21 && s2.aluConflicts === 13 && s2.dualExCycles === 10 && fin(s2) && bgStreamOk(s2) &&
+        b1.cycles === 20 && b2.cycles === 12 && b2.retiredCount === 16 && b2.dualExCycles === 8 && bgStreamOk(b2) &&
+        ps1.cycles === 6 && ps2.cycles === 6 && ps2.aluConflicts === 1 &&
+        pp1.cycles === 6 && pp2.cycles === 5 && pp2.aluConflicts === 0 };
+  }
+  const BG_SUP_V = bgSupVerify();
+  window.__superscalar = { sim: bgPipeSim, verify: bgSupVerify, sumWords: BG_SUM_WORDS, blockWords: BG_BLOCK_WORDS };
+
+  /* ================================================================
+     CARD — riscv-superscalar, after pipeCard.
+     ================================================================ */
+  const BG_SUP_PROGS = {
+    sum: { label: "Sum 1..10 (the pipeline lab's program)", words: BG_SUM_WORDS, v1: BG_SUP_V.s1, v2: BG_SUP_V.s2 },
+    block: { label: "Independent block — 8 x (addi, lw), nothing depends on anything", words: BG_BLOCK_WORDS, v1: BG_SUP_V.b1, v2: BG_SUP_V.b2 },
+    pairS: { label: "Microscope: addi + addi (both need the ALU)", words: BG_PAIRS_WORDS, v1: BG_SUP_V.ps1, v2: BG_SUP_V.ps2 },
+    pairP: { label: "Microscope: addi + lw (one ALU, one memory)", words: BG_PAIRP_WORDS, v1: BG_SUP_V.pp1, v2: BG_SUP_V.pp2 }
+  };
+  const sup = { prog: "sum", answered: false, sim: null, totals: null };
+  const supSec = document.createElement("section");
+  supSec.className = "card stage-card"; supSec.id = "superCard"; supSec.style.marginTop = "16px";
+  supSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · RISC-V superscalar</span>' +
+    "<h2>Superscalar — two a cycle, one ALU</h2>" +
+    '<p class="what">The pipeline overlaps instructions one lane wide. A <b>superscalar</b> machine widens the road: <b>two instructions fetched, decoded and moved per cycle</b>. This one is the pipeline lab\'s machine at width two, with the same forwarding and the same branch rule (resolved in EX, the two-deep fetch behind a taken branch thrown away) — and one deliberate economy: there is only <b>one ALU</b>. Loads, stores and branches ride a second lane, the load/store unit, whose address adder doubles as the branch comparator. So a pair forms only when the two instructions want <i>different</i> lanes. When both want the ALU, the second waits in ID: a <b>structural hazard</b>, and no amount of forwarding fixes it, because the data is ready — the hardware is busy. Run the sum both widths. The dual machine wins, 58 cycles against 68, but the win is capped, and the counters say by what: 13 ALU collisions, 21 discarded fetches, and a loop body that is a dependency chain (the add cannot start until the addi ahead of it finishes) which width cannot shorten. Then run the independent block — sixteen instructions that owe each other nothing, alternating ALU and memory — and watch the same machine post <b>IPC 1.33</b>. Width is not speed; width times an issueable mix is.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Program:</span><span class="seg" role="group" aria-label="Program" id="bgS-progSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn" id="bgS-step">Step one cycle</button>' +
+    '<button type="button" class="btn primary" id="bgS-run">Run to the end</button>' +
+    '<button type="button" class="btn" id="bgS-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bgS-state" aria-live="polite"></div>' +
+    '<div class="bcx-pipewrap"><table class="bcx-pipe" id="bgS-table" aria-label="Superscalar pipeline diagram: one row per fetched instruction, one column per cycle"></table></div>' +
+    '<div class="decimal-line" id="bgS-cmp" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bgS-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bgS-q"></span><span id="bgS-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bgS-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bgS-newq">New question</button>' +
+    '<button type="button" class="btn" data-bgsuplink="pipe">One lane wide — the pipeline lab →</button>' +
+    '<button type="button" class="btn" data-bgsuplink="pred">The other answer to branch cost — prediction →</button>' +
+    '<button type="button" class="btn" data-bgsuplink="share">Width meets coherence — false sharing →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: this is in-order dual issue with a partitioned issue rule — at most one ALU-class and one memory/branch-class instruction may enter EX per cycle — over the pipeline lab\'s forwarding network, so its cycle count decomposes the same way: retired + fill + dependency stalls + structural stalls + flush losses. The sum\'s 58 against the single lane\'s 68 is what survives of the pairing: 10 cycles ran with two instructions in EX, while 14 stall cycles were charged to instructions waiting in ID (13 of them ALU collisions) and 21 fetches were discarded; the block\'s 12 = 16 retired in 8 paired EX cycles plus 4 of fill, the theoretical best this front end allows. Two honest limits. First, IPC above 1 needs the dynamic stream to offer independent, lane-compatible pairs at least half the time; a serial dependency chain (addi feeding add, every iteration) sets a floor of one EX cycle per link that no width removes — that is the ILP wall, and it is why real superscalar cores pair width with out-of-order execution, which this machine deliberately is not. Second, wider fetch discards more per mispredicted path: the sum throws away 21 fetched instructions here against the single lane\'s 20, the small down payment on the branch-prediction problem the next lab over prices properly.</p>';
+  const pipeElBG = $BG("pipeCard");
+  if (pipeElBG && pipeElBG.parentNode) pipeElBG.parentNode.insertBefore(supSec, pipeElBG.nextSibling);
+  else { const ah = $BG("sys-cache"); if (ah && ah.parentNode) ah.parentNode.appendChild(supSec); }
+  supSec.querySelector("[data-bgsuplink='pipe']").addEventListener("click", () => { if (!clickMenuKeyBG("riscv-pipe")) jumpBG("superCard"); });
+  supSec.querySelector("[data-bgsuplink='pred']").addEventListener("click", () => { if (!clickMenuKeyBG("arch-branchpred")) jumpBG("superCard"); });
+  supSec.querySelector("[data-bgsuplink='share']").addEventListener("click", () => { if (!clickMenuKeyBG("false-sharing")) jumpBG("superCard"); });
+  const supSeg = supSec.querySelector("#bgS-progSeg");
+  Object.keys(BG_SUP_PROGS).forEach(k => {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.bgprog = k;
+    b.setAttribute("aria-pressed", k === sup.prog ? "true" : "false");
+    b.textContent = BG_SUP_PROGS[k].label;
+    b.addEventListener("click", () => { sup.prog = k; supSeg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); supReset(); });
+    supSeg.appendChild(b);
+  });
+  function supReset() {
+    sup.sim = bgPipeSim(BG_SUP_PROGS[sup.prog].words, 2); sup.totals = null;
+    supRender();
+  }
+  function supRender() {
+    const st = sup.sim.state(), t = sup.sim.totals();
+    const names = arr => arr.length ? arr.map(i => i.asm + " @" + hxBG(i.pc, 2)).join("  +  ") : "—";
+    supSec.querySelector("#bgS-state").innerHTML = "<b>Cycle " + st.cycle + "</b> · IF: " + names(st.sIF) + " · ID: " + names(st.sID) + " · EX: " + names(st.sEX) + " · MEM: " + names(st.sMEM) + " · WB: " + names(st.sWB) +
+      "<br>Retired so far: " + t.retiredCount + " · stall cycles so far: " + t.instances.filter(x => x.real).reduce((s, x) => s + x.stalls, 0) + " · ALU collisions so far: " + t.aluConflicts + " · flushed so far: " + t.flushed +
+      (sup.totals ? "<br><b>Finished: " + sup.totals.cycles + " cycles</b>, " + sup.totals.retiredCount + " retired, IPC " + sup.totals.ipc.toFixed(2) + ", " + sup.totals.stalls + " stall cycle(s) (" + sup.totals.aluConflicts + " of them ALU collisions), " + sup.totals.flushed + " flushed fetch(es), " + sup.totals.dualExCycles + " cycles with two in EX." : "");
+    const maxC = Math.min(st.cycle, 200);
+    const tbl = supSec.querySelector("#bgS-table");
+    if (t.instances.length && maxC) {
+      let html = '<tr><th class="bcx-rowlab">Instruction</th>';
+      for (let c = 1; c <= maxC; c++) html += "<th>" + c + "</th>";
+      html += "</tr>";
+      t.instances.forEach(inst => {
+        html += '<tr' + (inst.flushed ? ' class="bcx-flushrow"' : "") + '><td class="bcx-rowlab">' + hxBG(inst.pc, 2) + " " + inst.asm + (inst.flushed ? " ✗" : "") + "</td>";
+        for (let c = 1; c <= maxC; c++) { const s = inst.log[c] || ""; html += '<td' + (s === "X" ? ' class="pX"' : s === "W" ? ' class="pW"' : "") + ">" + s + "</td>"; }
+        html += "</tr>";
+      });
+      tbl.innerHTML = html;
+    } else tbl.innerHTML = "";
+    const cmp = supSec.querySelector("#bgS-cmp");
+    if (sup.totals) {
+      const P = BG_SUP_PROGS[sup.prog];
+      cmp.textContent = "Same program, both machines: single-issue " + P.v1.cycles + " cycles (IPC " + P.v1.ipc.toFixed(2) + ") · dual-issue " + P.v2.cycles + " cycles (IPC " + P.v2.ipc.toFixed(2) + ") — a " + (P.v1.cycles - P.v2.cycles) + "-cycle gain." +
+        (sup.prog === "sum" ? " Final state matches the pipeline lab: x5 = " + P.v2.fun.regs[5] + ", x6 = " + P.v2.fun.regs[6] + ", x7 = " + P.v2.fun.regs[7] + ", x9 = " + P.v2.fun.regs[9] + ", mem[32] = " + (P.v2.fun.mem[32] || 0) + "." : "") +
+        (sup.prog === "block" ? " Sixteen independent instructions: every EX cycle that can hold two, does — 8 paired EX cycles, no stalls, no flushes." : "") +
+        (sup.prog === "pairS" ? " The pair never forms: one ALU collision costs the second addi a full cycle, and dual issue gains exactly nothing." : "") +
+        (sup.prog === "pairP" ? " The pair forms: addi and lw enter EX together, and the two-instruction program finishes a cycle early." : "");
+    } else cmp.textContent = "";
+  }
+  supSec.querySelector("#bgS-step").addEventListener("click", () => { sup.sim.step(); const t = sup.sim.totals(); if (t.complete) sup.totals = t; supRender(); });
+  supSec.querySelector("#bgS-run").addEventListener("click", () => { sup.totals = sup.sim.runAll(); supRender(); });
+  supSec.querySelector("#bgS-reset").addEventListener("click", supReset);
+  function supLock() {
+    const dis = !sup.answered;
+    ["bgS-step", "bgS-run", "bgS-reset"].forEach(id => { const el = supSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    supSeg.querySelectorAll("button").forEach(b => { b.disabled = dis; });
+  }
+  sayBG(supSec.querySelector("#bgS-verify"), BG_SUP_V.pass, "Load self-test — the width-1 run of this engine reproduces the pipeline lab exactly (68 cycles, 0 stalls, 20 flushed); dual-issue sum: " + BG_SUP_V.s2.cycles + " cycles, " + BG_SUP_V.s2.aluConflicts + " ALU collisions, " + BG_SUP_V.s2.flushed + " flushed, final state x5 = 55, mem[32] = 55, retired stream identical to the functional trace · independent block: " + BG_SUP_V.b1.cycles + " single / " + BG_SUP_V.b2.cycles + " dual (IPC " + BG_SUP_V.b2.ipc.toFixed(2) + ") · microscope: addi+addi " + BG_SUP_V.ps2.cycles + " cycles dual with 1 collision, addi+lw " + BG_SUP_V.pp2.cycles + " against single's " + BG_SUP_V.pp1.cycles + ".");
+  const bgSupQs = [
+    { q: "Predict first: the sum loop's addi x6, x6, 1 and add x5, x5, x6 are decoded together, and forwarding has every value ready. Why can't they enter EX in the same cycle?", opts: ["They can — two-wide issue means any two instructions", "Both need the one ALU: the add waits a cycle in ID. That is a structural hazard — the data is ready, the hardware is busy", "The add must wait until the addi reaches WB"], a: 1,
+      why: "Forwarding moves data; it does not duplicate hardware. This machine has one ALU and one memory/branch lane, so a pair forms only across lanes. addi and add are both ALU work: the second waits, and the sum program pays that wait 13 times." },
+    { q: "Predict first: the dual-issue cycle count for sum 1..10 (single-issue: 68)?", opts: ["34 — exactly half, that is what two-wide means", "58 — a real gain, capped by 13 ALU collisions, the add-after-addi chain and 10 taken branches; IPC is 44/58, about 0.76", "44 — one cycle per instruction"], a: 1,
+      why: "Width only helps where the stream offers lane-compatible, independent pairs. The loop body is four ALU-heavy instructions chained by dependencies, with a taken branch every iteration discarding the fetch behind it: 58 is what survives of the theoretical 2x. The independent block, built to offer pairs, posts 12 cycles for 16 instructions — IPC 1.33 on the same machine." },
+    { q: "Predict first: the microscope pair addi + addi runs in 6 cycles on BOTH machines. The pair addi + lw takes 5 dual against 6 single. The difference is:", opts: ["Loads execute faster than adds", "The two addis contend for the one ALU and serialise; addi and lw want different lanes and issue together", "The second addi is skipped by the hardware"], a: 1,
+      why: "Nothing is skipped and no instruction is faster: the issue rule is the whole story. One ALU slot and one memory slot per cycle — a pair that fits the partition issues together, a pair that doesn't, waits. That partition, not the width number on the box, is what a superscalar actually is." }
+  ];
+  let bgSupQi = 0;
+  function askBgSupQ() {
+    const Q = bgSupQs[bgSupQi % bgSupQs.length];
+    supSec.querySelector("#bgS-q").textContent = Q.q;
+    optBtnsBG(supSec.querySelector("#bgS-opts"), Q.opts, (i, btn) => {
+      sayBG(supSec.querySelector("#bgS-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!sup.answered) { sup.answered = true; supLock(); supRender(); }
+      supSec.querySelector("#bgS-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  supSec.querySelector("#bgS-newq").addEventListener("click", () => { bgSupQi++; askBgSupQ(); });
+  supLock(); askBgSupQ(); supReset();
+
+  /* ================================================================
+     2) SPI EEPROM — the model. A 25LC-series device behind the
+     protocol simulator's mode-0 wire (CPOL 0, CPHA 0: bits set
+     up while SCLK is low, sampled on the rising edge). The
+     device model takes one CS frame's MOSI bytes and returns
+     what the chip drives on MISO, byte by byte — null where the
+     chip is not driving at all (high-impedance), which for this
+     chip is every byte except a READ's data byte and RDSR's
+     status byte. The wire builder turns frames into cells, and
+     the decoder reads MOSI and MISO back off the cells alone:
+     the interpretation on the card comes from the trace, never
+     from the scenario that built it.
+     ================================================================ */
+  const BG_EE_OPS = { WREN: 0x06, WRDI: 0x04, WRITE: 0x02, READ: 0x03, RDSR: 0x05 };
+  function bgEeNewState() { return { mem: new Array(256).fill(0xFF), wel: false }; }
+  function bgEeClone(st) { return { mem: st.mem.slice(), wel: st.wel }; }
+  function bgEeApply(st, mosiBytes) {
+    // One CS frame against device state st (mutated). Returns { miso: [byte|null per MOSI byte], note }.
+    const op = mosiBytes[0];
+    const miso = mosiBytes.map(() => null);
+    if (op === BG_EE_OPS.WREN) {
+      if (mosiBytes.length === 1) { st.wel = true; return { miso, note: "WREN: the write-enable latch is set on the rising edge of CS. Nothing was written — the latch only gives permission." }; }
+      return { miso, note: "WREN with trailing bytes is not a clean WREN: the chip expects CS to rise right after the opcode." };
+    }
+    if (op === BG_EE_OPS.WRDI) { st.wel = false; return { miso, note: "WRDI: the write-enable latch is cleared. Writes are refused until the next WREN." }; }
+    if (op === BG_EE_OPS.RDSR) {
+      if (mosiBytes.length >= 2) miso[1] = st.wel ? 0x02 : 0x00;
+      return { miso, note: "RDSR: the status register clocks out on the second byte — bit 1 is WEL (the latch), bit 0 is WIP (a write in progress; this lab's writes complete between transactions, so it reads 0)." };
+    }
+    if (op === BG_EE_OPS.READ) {
+      if (mosiBytes.length >= 4) {
+        const addr = ((mosiBytes[1] << 8) | mosiBytes[2]) & 0xFF;
+        miso[3] = st.mem[addr];
+        return { miso, note: "READ: after the opcode and two address bytes, the chip drives MISO for exactly one byte — the contents of " + hxBG(addr, 4) + ". The fourth MOSI byte is a dummy: the master must clock something out to clock the data in." };
+      }
+      return { miso, note: "READ frame too short: opcode and two address bytes must precede the data byte." };
+    }
+    if (op === BG_EE_OPS.WRITE) {
+      if (mosiBytes.length >= 4) {
+        const addr = ((mosiBytes[1] << 8) | mosiBytes[2]) & 0xFF;
+        if (st.wel) { const v = mosiBytes[3]; st.mem[addr] = v; st.wel = false; return { miso, note: "WRITE accepted: " + hxBG(v, 2) + " is stored at " + hxBG(addr, 4) + " when CS rises, the internal write cycle runs, and the latch clears itself — check RDSR: WEL reads 0 again. One WREN buys exactly one write." }; }
+        return { miso, note: "WRITE ignored: the frame is perfectly formed, but the write-enable latch was 0, so the chip discards it without a sound. No error, no NACK — SPI has no way to say no. This is the failure that costs an afternoon." };
+      }
+      return { miso, note: "WRITE frame too short: opcode, two address bytes and at least one data byte are required." };
+    }
+    return { miso, note: "Unknown opcode " + hxBG(op, 2) + ": the chip does not recognise the instruction, ignores the entire frame and never drives MISO. Whatever a master records from this frame is the pull-up on an undriven line, not data." };
+  }
+  function bgEeFrameCells(mosiBytes, misoBytes) {
+    const cells = [];
+    const push = (cs, sclk, mo, mi, tag) => cells.push({ cs, sclk, mosi: mo, miso: mi, tag });
+    const moBit = j => { const byte = mosiBytes[Math.floor(j / 8)]; return byte === undefined ? 1 : (byte >> (7 - (j % 8))) & 1; };
+    const miBit = j => { const byte = misoBytes[Math.floor(j / 8)]; return (byte === null || byte === undefined) ? null : (byte >> (7 - (j % 8))) & 1; };
+    const nBits = mosiBytes.length * 8;
+    push(1, 0, 1, null, "idle — CS HIGH, the chip is deaf; SCLK rests LOW (mode 0)");
+    push(0, 0, moBit(0), miBit(0), "CS falls — the frame opens; the first MOSI bit is already on the line");
+    for (let j = 0; j < nBits; j++) {
+      const byteNo = Math.floor(j / 8), bitNo = 7 - (j % 8);
+      push(0, 1, moBit(j), miBit(j), "rising edge — bit " + bitNo + " of byte " + (byteNo + 1) + " sampled: MOSI = " + moBit(j) + (miBit(j) === null ? ", MISO not driven" : ", MISO = " + miBit(j)));
+      push(0, 0, j + 1 < nBits ? moBit(j + 1) : 1, j + 1 < nBits ? miBit(j + 1) : null, "falling edge — both sides shift to the next bit");
+    }
+    push(1, 0, 1, null, "CS rises — the frame closes; anything the frame commanded happens now");
+    return cells;
+  }
+  function bgEeBuildTxn(stateIn, framesBytes) {
+    // Runs frames against a clone of stateIn; returns { cells, perFrame, frameEnds, frameStates, stateOut }.
+    const st = bgEeClone(stateIn);
+    let cells = [];
+    const perFrame = [], frameEnds = [], frameStates = [];
+    framesBytes.forEach((fb, fi) => {
+      if (fi > 0) { cells.push({ cs: 1, sclk: 0, mosi: 1, miso: null, tag: "between frames — CS HIGH" }); cells.push({ cs: 1, sclk: 0, mosi: 1, miso: null, tag: "between frames — CS HIGH" }); }
+      const ap = bgEeApply(st, fb);
+      perFrame.push({ mosiBytes: fb, misoBytes: ap.miso, note: ap.note });
+      cells = cells.concat(bgEeFrameCells(fb, ap.miso));
+      frameEnds.push(cells.length - 1);
+      frameStates.push(bgEeClone(st));
+    });
+    return { cells, perFrame, frameEnds, frameStates, stateOut: st };
+  }
+  function bgEeDecode(cells) {
+    // Read-back: sample MOSI/MISO on rising SCLK edges while CS is low; split frames on CS.
+    const frames = [];
+    let cur = null, prev = { cs: 1, sclk: 0 };
+    cells.forEach(c => {
+      if (prev.cs === 1 && c.cs === 0) cur = { moBits: [], miBits: [] };
+      if (c.cs === 0 && prev.sclk === 0 && c.sclk === 1 && cur) { cur.moBits.push(c.mosi); cur.miBits.push(c.miso); }
+      if (prev.cs === 0 && c.cs === 1 && cur) { frames.push(cur); cur = null; }
+      prev = c;
+    });
+    if (cur) frames.push(cur);
+    const byteOf = bits => { let v = 0; for (let i = 0; i < 8; i++) v = (v << 1) | (bits[i] || 0); return v; };
+    return frames.map(f => {
+      const nB = Math.floor(f.moBits.length / 8);
+      const mosiBytes = [], misoBytes = [], misoDriven = [];
+      for (let b = 0; b < nB; b++) {
+        mosiBytes.push(byteOf(f.moBits.slice(b * 8, b * 8 + 8)));
+        const mb = f.miBits.slice(b * 8, b * 8 + 8);
+        const driven = mb.every(x => x !== null);
+        misoDriven.push(driven);
+        misoBytes.push(driven ? byteOf(mb) : null);
+      }
+      return { mosiBytes, misoBytes, misoDriven, bits: f.moBits.length };
+    });
+  }
+  function bgEeOpName(op) {
+    for (const k in BG_EE_OPS) if (BG_EE_OPS[k] === op) return k;
+    return null;
+  }
+  function bgEeVerify() {
+    const st = bgEeNewState();
+    const t1 = bgEeBuildTxn(st, [[BG_EE_OPS.READ, 0x00, 0x10, 0x00]]);
+    const d1 = bgEeDecode(t1.cells);
+    const readErased = d1.length === 1 && d1[0].mosiBytes.join() === "3,0,16,0" && d1[0].misoBytes[3] === 0xFF && d1[0].misoDriven[3] === true && d1[0].misoDriven[0] === false;
+    const t2 = bgEeBuildTxn(st, [[BG_EE_OPS.WREN], [BG_EE_OPS.WRITE, 0x00, 0x10, 0xA6]]);
+    const d2 = bgEeDecode(t2.cells);
+    const writeOk = t2.stateOut.mem[0x10] === 0xA6 && t2.stateOut.wel === false && d2.length === 2 && d2[1].mosiBytes.join() === "2,0,16,166";
+    const t3 = bgEeBuildTxn(t2.stateOut, [[BG_EE_OPS.RDSR, 0x00]]);
+    const d3 = bgEeDecode(t3.cells);
+    const rdsrAfter = d3[0].misoBytes[1] === 0x00;
+    const t3b = bgEeBuildTxn(st, [[BG_EE_OPS.WREN], [BG_EE_OPS.RDSR, 0x00]]);
+    const rdsrWel = bgEeDecode(t3b.cells)[1].misoBytes[1] === 0x02;
+    const t4 = bgEeBuildTxn(t2.stateOut, [[BG_EE_OPS.READ, 0x00, 0x10, 0x00]]);
+    const readBack = bgEeDecode(t4.cells)[0].misoBytes[3] === 0xA6;
+    const t5 = bgEeBuildTxn(t2.stateOut, [[BG_EE_OPS.WRITE, 0x00, 0x10, 0x3C]]);
+    const noWren = t5.stateOut.mem[0x10] === 0xA6;
+    const t6 = bgEeBuildTxn(t2.stateOut, [[0xFF, 0x00, 0x10, 0x00]]);
+    const d6 = bgEeDecode(t6.cells);
+    const wrongOp = d6[0].mosiBytes[0] === 0xFF && d6[0].misoDriven.every(x => !x) && t6.stateOut.mem[0x10] === 0xA6;
+    return { readErased, writeOk, rdsrAfter, rdsrWel, readBack, noWren, wrongOp,
+      pass: readErased && writeOk && rdsrAfter && rdsrWel && readBack && noWren && wrongOp };
+  }
+  const BG_EE_V = bgEeVerify();
+  window.__spiEeprom = { newState: bgEeNewState, apply: bgEeApply, buildTxn: bgEeBuildTxn, decode: bgEeDecode, verify: bgEeVerify, ops: BG_EE_OPS };
+
+  /* ================================================================
+     CARD — spi-eeprom, after protoCard in the modulation area.
+     ================================================================ */
+  const BG_EE_SCEN = {
+    write: { label: "WREN, then WRITE 0xA6 → 0x0010", frames: [[BG_EE_OPS.WREN], [BG_EE_OPS.WRITE, 0x00, 0x10, 0xA6]] },
+    read: { label: "READ from 0x0010", frames: [[BG_EE_OPS.READ, 0x00, 0x10, 0x00]] },
+    rdsr: { label: "RDSR — the status register", frames: [[BG_EE_OPS.RDSR, 0x00]] },
+    nowren: { label: "WRITE 0x3C, no WREN — the trap", frames: [[BG_EE_OPS.WRITE, 0x00, 0x10, 0x3C]] },
+    wrongop: { label: "Wrong opcode 0xFF — silence", frames: [[0xFF, 0x00, 0x10, 0x00]] }
+  };
+  const ee = { scen: "write", answered: false, device: bgEeNewState(), txn: null, stepIdx: 0, timer: null, committed: false };
+  const eeSec = document.createElement("section");
+  eeSec.className = "card stage-card"; eeSec.id = "spiEeCard"; eeSec.style.marginTop = "16px";
+  eeSec.innerHTML =
+    '<span class="stage-tag">Boards · Serial memory</span>' +
+    "<h2>SPI EEPROM — a 25LC chip, byte by byte</h2>" +
+    '<p class="what">The protocol simulator moved a byte across SPI and decoded it off the wires. This lab connects those wires to a chip with opinions: a <b>25LC-series serial EEPROM</b>, 256 bytes in this model, speaking SPI <b>mode 0</b>. Every transaction is a conversation of whole bytes inside one pull of CS. <b>WREN</b> (0x06) sets the <b>write-enable latch</b> — permission, not a write. <b>WRITE</b> (0x02) followed by a two-byte address and a data byte stores the byte, but only while the latch is set, and the latch clears itself after one write. <b>READ</b> (0x03) plus address clocks a byte back out; <b>RDSR</b> (0x05) reads the status register, where the latch shows as bit 1. Two traps are built in, because they are the two that cost bench time: a WRITE with no WREN is a flawless frame the chip silently discards, and a wrong opcode (0xFF) is ignored so completely that the chip never even drives MISO — the dashed line is an undriven wire, and anything a master records from it is the pull-up, not data. The device below is <b>stateful</b>: run the write, then read the byte back, until you erase it. The decode under the trace is read back off the drawn wires, as in the protocol simulator.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Transaction:</span><span class="seg" role="group" aria-label="Transaction" id="bgE-scenSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn" id="bgE-step">Step ▸</button>' +
+    '<button type="button" class="btn primary" id="bgE-play">▶ Play</button>' +
+    '<button type="button" class="btn" id="bgE-reset">Reset trace</button>' +
+    '<button type="button" class="btn" id="bgE-erase">Erase device (all 0xFF, latch clear)</button></div>' +
+    '<div id="bgE-trace"></div>' +
+    '<div class="seq-state" id="bgE-state" style="margin-top:8px" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bgE-decode" aria-live="polite"></div>' +
+    '<div class="ac-trace" id="bgE-msg" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bgE-verify" aria-live="polite"></div>' +
+    '<div class="bex-check"><h3>Before you power it — pin check</h3><ul>' +
+    "<li>CS must be driven, never left floating: a floating chip-select can wake the chip mid-frame and interpret noise as an instruction. One GPIO per chip, pulled HIGH while the master boots.</li>" +
+    "<li>HOLD# and WP# are real pins with real opinions: tie HOLD# HIGH (or the chip pauses mid-byte) and WP# HIGH unless you intend hardware write-protection (or your writes vanish exactly like the no-WREN trap).</li>" +
+    "<li>Mode 0 or mode 3 only: the 25LC samples SI on the rising edge. A master left in mode 1 or 2 shifts everything by half a clock and the chip reads garbage that looks almost right.</li>" +
+    "<li>Respect the write cycle: after CS rises on a WRITE the chip is busy for up to 5 ms and ignores the bus. Poll RDSR's WIP bit, or wait — a READ sent into the write cycle returns the old byte, not an error.</li>" +
+    "<li>Never pull the chip or cut power mid-write: the byte being written is the byte that corrupts. Brown-out protection is a design feature, not a hope.</li></ul></div>" +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bgE-q"></span><span id="bgE-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bgE-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bgE-newq">New question</button>' +
+    '<button type="button" class="btn" data-bgeelink="proto">The wires without the chip — the I2C &amp; SPI simulator →</button>' +
+    '<button type="button" class="btn" data-bgeelink="parallel">The parallel ancestor — programming an AT28C16 →</button>' +
+    '<button type="button" class="btn" data-bgeelink="uart">The other serial citizen — the UART →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the 25LC instruction set is a small state machine clocked by CS edges. WREN and WRDI move the WEL latch, which gates exactly one WRITE; the write itself commits on the rising edge of CS that ends the frame and is followed by an internally timed erase/write cycle (WIP = 1 in the status register) during which the array ignores further instructions. READ is the only instruction that drives SO before its frame ends, and only during the data phase — before that, SO is high-impedance, which is why this card draws it dashed and why a floating SO line must never be mistaken for a byte of 0xFF: erased memory also reads 0xFF, and the two are distinguishable only by whether the chip drove the line, not by the value on it. Addresses here are the 16-bit form of the 25LC256; the model keeps 256 bytes, so only the low address byte varies in these transactions. Page writes (up to a page per frame, address rolling inside the page) and the BP block-protection bits in the status register are real features deliberately left out.</p>';
+  const protoElBG = $BG("protoCard");
+  if (protoElBG && protoElBG.parentNode) protoElBG.parentNode.insertBefore(eeSec, protoElBG.nextSibling);
+  else { const am = $BG("advModulation"); if (am) am.appendChild(eeSec); }
+  eeSec.querySelector("[data-bgeelink='proto']").addEventListener("click", () => { if (!clickMenuKeyBG("proto-sim")) jumpBG("spiEeCard"); });
+  eeSec.querySelector("[data-bgeelink='parallel']").addEventListener("click", () => { if (!clickMenuKeyBG("eeprom-lab")) jumpBG("spiEeCard"); });
+  eeSec.querySelector("[data-bgeelink='uart']").addEventListener("click", () => { if (!clickMenuKeyBG("uart-sim")) jumpBG("spiEeCard"); });
+  const eeSeg = eeSec.querySelector("#bgE-scenSeg");
+  Object.keys(BG_EE_SCEN).forEach(k => {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.bgscen = k;
+    b.setAttribute("aria-pressed", k === ee.scen ? "true" : "false");
+    b.textContent = BG_EE_SCEN[k].label;
+    b.addEventListener("click", () => { ee.scen = k; eeSeg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); eeBuild(); });
+    eeSeg.appendChild(b);
+  });
+  function eeBuild() {
+    eeStop();
+    ee.txn = bgEeBuildTxn(ee.device, BG_EE_SCEN[ee.scen].frames);
+    ee.stepIdx = 0; ee.committed = false;
+    eeRender();
+  }
+  function eeStop() { if (ee.timer) { clearInterval(ee.timer); ee.timer = null; const p = eeSec.querySelector("#bgE-play"); if (p) p.textContent = "▶ Play"; } }
+  function eeTraceSVG() {
+    const cells = ee.txn.cells, n = cells.length;
+    const cw = 10, x0 = 52, W = x0 + n * cw + 8, rowH = 30, top = 8, H = top + 4 * rowH + 16;
+    const rows = [
+      { name: "CS", get: c => c.cs, hi: "var(--amber)" },
+      { name: "SCLK", get: c => c.sclk, hi: "var(--ink)" },
+      { name: "MOSI", get: c => c.mosi, hi: "var(--green)" },
+      { name: "MISO", get: c => c.miso, hi: "var(--red)" }
+    ];
+    let s = '<svg class="ba-scope" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="SPI timing diagram: CS, SCLK, MOSI and MISO for the chosen EEPROM transaction" style="width:100%">';
+    rows.forEach((row, ri) => {
+      const yHi = top + ri * rowH + 4, yLo = yHi + 14, yMid = (yHi + yLo) / 2;
+      s += '<text x="6" y="' + (yMid + 4) + '" font-size="11" font-weight="700" fill="var(--ink)">' + row.name + "</text>";
+      const pathFor = upto => {
+        let d = "", started = false;
+        for (let i = 0; i <= upto && i < n; i++) {
+          const v = row.get(cells[i]);
+          const xA = x0 + i * cw, xB = xA + cw;
+          if (v === null || v === undefined) { d += "M" + xA + " " + yMid + " L" + xB + " " + yMid + " "; started = true; continue; }
+          const y = v ? yHi : yLo;
+          d += (started ? "L" : "M") + xA + " " + y + " L" + xB + " " + y + " "; started = true;
+        }
+        return d;
+      };
+      s += '<path d="' + pathFor(n - 1) + '" fill="none" style="stroke:var(--border);stroke-width:1.6"/>';
+      s += '<path d="' + pathFor(ee.stepIdx) + '" fill="none" style="stroke:' + row.hi + ';stroke-width:2.2"/>';
+      // dashed overlay for undriven (null) spans on the elapsed part
+      if (row.name === "MISO") {
+        let dz = "";
+        for (let i = 0; i <= ee.stepIdx && i < n; i++) {
+          if (cells[i].miso === null) { const xA = x0 + i * cw; dz += "M" + xA + " " + yMid + " L" + (xA + cw) + " " + yMid + " "; }
+        }
+        if (dz) s += '<path class="bgx-z" d="' + dz + '" fill="none" style="stroke:var(--red);stroke-width:2"/>';
+      }
+    });
+    const cxX = x0 + ee.stepIdx * cw + cw / 2;
+    s += '<line x1="' + cxX + '" y1="' + (top - 2) + '" x2="' + cxX + '" y2="' + (H - 14) + '" style="stroke:var(--amber);stroke-width:1.4;stroke-dasharray:4 3"/>';
+    s += '<text x="' + x0 + '" y="' + (H - 3) + '" font-size="10.5" fill="var(--ink)">step ' + (ee.stepIdx + 1) + " of " + n + " — dashed red on MISO: the chip is not driving the line</text>";
+    s += "</svg>";
+    return s;
+  }
+  function eeRender() {
+    eeSec.querySelector("#bgE-trace").innerHTML = eeTraceSVG();
+    const cells = ee.txn.cells, cell = cells[Math.min(ee.stepIdx, cells.length - 1)];
+    let st = ee.device, framesDone = 0;
+    ee.txn.frameEnds.forEach((end, i) => { if (ee.stepIdx >= end) { st = ee.txn.frameStates[i]; framesDone = i + 1; } });
+    eeSec.querySelector("#bgE-state").innerHTML =
+      '<div class="seq-cell"><b>' + cell.tag + '</b><span class="ry-role">wire state at this step</span></div>' +
+      '<div class="seq-cell"><b>' + (st.wel ? "set (1)" : "clear (0)") + '</b><span class="ry-role">write-enable latch — live, as each frame lands</span></div>' +
+      '<div class="seq-cell"><b>' + hxBG(st.mem[0x10], 2) + '</b><span class="ry-role">byte at 0x0010 — live</span></div>' +
+      '<div class="seq-cell"><b>' + framesDone + " of " + ee.txn.perFrame.length + '</b><span class="ry-role">frames completed (a frame\'s effect lands when its CS rises)</span></div>';
+    const full = bgEeDecode(cells);
+    const fmt = f => "MOSI " + f.mosiBytes.map(b => hxBG(b, 2)).join(" ") + " · MISO " + f.mosiBytes.map((_, i) => f.misoDriven[i] ? hxBG(f.misoBytes[i], 2) : "–– (not driven)").join(" ");
+    eeSec.querySelector("#bgE-decode").textContent = "Read back off the wires: " + full.map(f => {
+      const nm = bgEeOpName(f.mosiBytes[0]);
+      return "frame: " + fmt(f) + (nm ? " — opcode " + hxBG(f.mosiBytes[0], 2) + " = " + nm : " — opcode " + hxBG(f.mosiBytes[0], 2) + " is not an instruction this chip has");
+    }).join("  |  ");
+    eeSec.querySelector("#bgE-msg").textContent = ee.stepIdx >= cells.length - 1
+      ? ee.txn.perFrame.map(f => f.note).join(" ")
+      : "Step or play through the frame: MOSI bits are set up while SCLK is LOW and sampled on the rising edge; watch which bytes, if any, the chip answers on MISO.";
+  }
+  function eeCommitIfDone() {
+    if (!ee.committed && ee.stepIdx >= ee.txn.cells.length - 1) { ee.committed = true; ee.device = ee.txn.stateOut; }
+  }
+  eeSec.querySelector("#bgE-step").addEventListener("click", () => { eeStop(); if (ee.stepIdx < ee.txn.cells.length - 1) ee.stepIdx++; eeCommitIfDone(); eeRender(); });
+  eeSec.querySelector("#bgE-play").addEventListener("click", ev => {
+    if (ee.timer) { eeStop(); return; }
+    if (ee.stepIdx >= ee.txn.cells.length - 1) { ee.txn = bgEeBuildTxn(ee.device, BG_EE_SCEN[ee.scen].frames); ee.stepIdx = 0; ee.committed = false; eeRender(); }
+    ev.target.textContent = "⏸ Pause";
+    ee.timer = setInterval(() => {
+      if (ee.stepIdx < ee.txn.cells.length - 1) { ee.stepIdx++; eeCommitIfDone(); eeRender(); }
+      else eeStop();
+    }, 260);
+  });
+  eeSec.querySelector("#bgE-reset").addEventListener("click", () => { eeBuild(); });
+  eeSec.querySelector("#bgE-erase").addEventListener("click", () => { ee.device = bgEeNewState(); eeBuild(); });
+  function eeLock() {
+    const dis = !ee.answered;
+    ["bgE-step", "bgE-play", "bgE-reset", "bgE-erase"].forEach(id => { const el = eeSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    eeSeg.querySelectorAll("button").forEach(b => { b.disabled = dis; });
+  }
+  sayBG(eeSec.querySelector("#bgE-verify"), BG_EE_V.pass, "Load self-test — device model and wire decode agree: an erased chip reads 0xFF at 0x0010 with MISO driven only on the data byte; WREN then WRITE stores 0xA6 and clears the latch (RDSR reads 0x02 with the latch set, 0x00 after the write); READ returns 0xA6; a WRITE with no WREN leaves memory untouched; opcode 0xFF leaves every MISO byte undriven and memory untouched.");
+  const bgEeQs = [
+    { q: "Predict first: you send a perfectly formed WRITE frame — opcode 0x02, address 0x0010, data 0x3C — but no WREN went before it. What is in memory at 0x0010 afterwards?", opts: ["0x3C — the frame was well formed, so the write lands", "Whatever was there before: with the latch at 0 the chip discards the frame, and SPI gives it no way to tell you", "0xFF — a refused write erases the byte"], a: 1,
+      why: "The write-enable latch is the chip's only protection against stray frames, and its price is silence: no ACK exists in SPI, no status bit records the refusal. The only evidence is a later READ — or an RDSR before the write, which is why disciplined drivers check WEL first." },
+    { q: "Predict first: a WRITE of 0xA6 succeeds. You immediately read the status register. What does WEL (bit 1) read?", opts: ["1 — the latch stays set until WRDI clears it", "0 — the write consumed it: one WREN buys exactly one write", "It reads whatever the last data byte was"], a: 1,
+      why: "WEL clears when the write cycle completes. That is deliberate: a runaway program that sets the latch once can corrupt at most one byte. Every write in a real driver is the pair WREN, WRITE — which is the pair this lab makes you run." },
+    { q: "Predict first: the wrong-opcode transaction (0xFF) runs. A master that blindly records MISO writes down 0xFF for the data byte. The correct statement is:", opts: ["The chip answered 0xFF, so memory at that address holds 0xFF", "The chip never drove MISO at all: 0xFF here is the pull-up on a floating line — it says nothing about memory, which is why this trace draws an undriven line dashed", "The chip is broken and must be replaced"], a: 1,
+      why: "An unrecognised opcode is ignored wholesale — no drive, no state change. The nasty part is that the phantom byte equals the erased value, so the failure masquerades as a successful read of an empty cell. Watching whether the line was driven, not just what it read, is the difference." }
+  ];
+  let bgEeQi = 0;
+  function askBgEeQ() {
+    const Q = bgEeQs[bgEeQi % bgEeQs.length];
+    eeSec.querySelector("#bgE-q").textContent = Q.q;
+    optBtnsBG(eeSec.querySelector("#bgE-opts"), Q.opts, (i, btn) => {
+      sayBG(eeSec.querySelector("#bgE-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!ee.answered) { ee.answered = true; eeLock(); eeRender(); }
+      eeSec.querySelector("#bgE-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  eeSec.querySelector("#bgE-newq").addEventListener("click", () => { bgEeQi++; askBgEeQ(); });
+  eeLock(); askBgEeQ(); eeBuild();
+
+  /* ================================================================
+     3) OP-AMP INTEGRATOR — the model. The op-amp lab's amplifier
+     with a capacitor in the feedback path: an inverting
+     integrator on the same single 5 V supply, V+ biased at
+     2.5 V, R = 10 kohm, C = 50 uF, so RC = 0.5 s. The input is
+     a square wave of +-1 V about the bias; the output is the
+     stepped integral Vout(t) = clamp(2.5 - (1/RC) * integral of
+     (Vin - 2.5), 0, 5), starting from a peak (3.5 V) as if the
+     circuit has been running. The integral is accumulated in
+     1/120 s steps — exact for a piecewise-constant input, whose
+     half-periods land on step boundaries — never drawn from a
+     triangle formula. A DC offset at the input integrates to a
+     ramp: the triangle walks toward a rail at offset*T/RC per
+     period and, at +0.2 V, pins itself inside the 6 s window.
+     ================================================================ */
+  const BG_INT = { rc: 0.5, vref: 2.5, amp: 1.0, period: 2, window: 6, n: 720, v0: 3.5 };
+  function bgIntVin(t, off) {
+    const ph = t % BG_INT.period;
+    return BG_INT.vref + (ph < BG_INT.period / 2 ? BG_INT.amp : -BG_INT.amp) + off;
+  }
+  function bgIntSim(off) {
+    const dt = BG_INT.window / BG_INT.n;
+    let v = BG_INT.v0;
+    const pts = [{ t: 0, vin: bgIntVin(0, off), vout: v }];
+    for (let k = 1; k <= BG_INT.n; k++) {
+      const vinPrev = bgIntVin((k - 1) * dt, off);
+      v = Math.max(0, Math.min(5, v - (vinPrev - BG_INT.vref) / BG_INT.rc * dt));
+      pts.push({ t: k * dt, vin: bgIntVin(k * dt, off), vout: v });
+    }
+    return pts;
+  }
+  function bgIntStats(pts) {
+    let mn = Infinity, mx = -Infinity, firstRail = null;
+    pts.forEach(p => { mn = Math.min(mn, p.vout); mx = Math.max(mx, p.vout); if (firstRail === null && (p.vout <= 0 || p.vout >= 5)) firstRail = p.t; });
+    return { min: mn, max: mx, end: pts[pts.length - 1].vout, firstRail };
+  }
+  function bgIntVerify() {
+    const z = bgIntStats(bgIntSim(0)), o1 = bgIntStats(bgIntSim(0.1)), o2 = bgIntStats(bgIntSim(0.2));
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    return { zero: z, off1: o1, off2: o2,
+      pass: near(z.min, 1.5) && near(z.max, 3.5) && near(z.end, 3.5) && z.firstRail === null &&
+        near(o1.end, 2.3) && o1.firstRail === null && near(o1.min, 0.5) &&
+        o2.min === 0 && o2.firstRail !== null && o2.firstRail < 6 && near(o2.end, 1.6) };
+  }
+  const BG_INT_V = bgIntVerify();
+  window.__opampIntegrator = { sim: bgIntSim, stats: bgIntStats, verify: bgIntVerify, params: BG_INT };
+
+  /* ================================================================
+     CARD — opamp-integrator, after opampCard.
+     ================================================================ */
+  const intg = { off: 0, phase: 0, timer: null, answered: false, pts: bgIntSim(0) };
+  const intSec = document.createElement("section");
+  intSec.className = "card stage-card"; intSec.id = "intCard"; intSec.style.marginTop = "16px";
+  intSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · Op-amps</span>' +
+    "<h2>Op-amp integrator — the triangle is an integral, and so is the drift</h2>" +
+    '<p class="what">Take the op-amp lab\'s amplifier and replace the feedback resistor with a <b>capacitor</b> (R = 10 kΩ in, C = 50 µF back, so <b>RC = 0.5 s</b>), on the same single 5 V supply with the other input biased at <b>2.5 V</b>. The circuit stops multiplying and starts <b>accumulating</b>: Vout = 2.5 − (1/RC)∫(Vin − 2.5) dt. Feed it a ±1 V square wave and the output is the running total of the input: while the input sits high the output ramps <i>down</i> at 1 V / RC = <b>2 V/s</b> (the stage inverts), while it sits low the output ramps up — a <b>triangle between 1.5 V and 3.5 V</b>, drawn here by stepping the integral, not by drawing a triangle. Then add a small <b>DC offset</b> to the input. The integral of a constant is a ramp, so the whole triangle walks: at +0.1 V it sinks 0.4 V per period; at +0.2 V it sinks 0.8 V per period and <b>pins itself against the 0 V rail</b> inside six seconds. Nothing is broken — that is what an integrator does to any offset, including the op-amp\'s own. It is the failure mode the practical cures (a large resistor across the capacitor, a reset switch) exist to tame.</p>' +
+    '<div class="ctrl-label">DC offset at the input (on top of the ±1 V square wave)</div>' +
+    '<div class="tool-controls" id="bgI-offs"></div>' +
+    '<div class="tool-controls"><button type="button" class="btn primary" id="bgI-run">Run the sweep ▸</button><button type="button" class="btn" id="bgI-reset">Reset</button><label style="font-size:13px">time <input type="range" id="bgI-phase" min="0" max="999" value="0" style="vertical-align:middle"></label></div>' +
+    '<div id="bgI-svg"></div>' +
+    '<div class="seq-state" id="bgI-state" style="margin-top:6px"></div>' +
+    '<div class="ac-trace" id="bgI-trace" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bgI-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bgI-q"></span><span id="bgI-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bgI-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bgI-newq">New question</button>' +
+    '<button type="button" class="btn" data-bgintlink="amp">The resistor version — the op-amp amplifier →</button>' +
+    '<button type="button" class="btn" data-bgintlink="wave">Where a triangle usually comes from — the waveform generator →</button>' +
+    '<button type="button" class="btn" data-bgintlink="scope">Signals on a screen — the oscilloscope →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the ideal inverting integrator has transfer function Vout/Vin = −1/(sRC), a pole at the origin — infinite DC gain, which is precisely the disease: any input-referred offset Vos, the op-amp\'s own included, integrates at Vos/RC volts per second until the output saturates, and the input bias current charges C the same way. The practical circuit parallels C with a large resistor Rf, moving the pole to 1/(RfC) and capping the DC gain at −Rf/R: below the corner frequency 1/(2πRfC) it is an amplifier, above it an integrator — a lossy integrator, honest about the trade. Here RC = 0.5 s and the signal sits at 0.5 Hz, far above any sane lossy corner, so the triangle is clean; the offsets shown (+0.1 V, +0.2 V) are enormous next to a real op-amp\'s millivolt offset, which is why a real integrator takes minutes, not seconds, to reach the rail — and why it always, eventually, does. The scope starts at an output peak (3.5 V) because a running integrator has no natural t = 0; its DC level is an initial condition, not a property.</p>';
+  const oaElBG = $BG("opampCard");
+  if (oaElBG && oaElBG.parentNode) oaElBG.parentNode.insertBefore(intSec, oaElBG.nextSibling);
+  else { const cv = $BG("circuitsView"); if (cv) cv.appendChild(intSec); }
+  intSec.querySelector("[data-bgintlink='amp']").addEventListener("click", () => { if (!clickMenuKeyBG("op-amp")) jumpBG("intCard"); });
+  intSec.querySelector("[data-bgintlink='wave']").addEventListener("click", () => { if (!clickMenuKeyBG("wave-gen")) jumpBG("intCard"); });
+  intSec.querySelector("[data-bgintlink='scope']").addEventListener("click", () => { if (!clickMenuKeyBG("adv-scope")) jumpBG("intCard"); });
+  const intOffs = [0, 0.1, 0.2];
+  const intOffHost = intSec.querySelector("#bgI-offs");
+  intOffs.forEach(off => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.dataset.bgoff = off;
+    b.setAttribute("aria-pressed", off === intg.off ? "true" : "false");
+    b.textContent = off === 0 ? "No offset — pure square wave" : "+" + off.toFixed(1) + " V offset";
+    b.addEventListener("click", () => { intg.off = off; intg.pts = bgIntSim(off); intOffHost.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); intRender(); });
+    intOffHost.appendChild(b);
+  });
+  function intScopeSVG() {
+    const W = 720, H = 240, L = 46, R = 10, T = 12, B = 28;
+    const iw = W - L - R, ih = H - T - B;
+    const vMin = -0.3, vMax = 5.9;
+    const X = t => L + (t / BG_INT.window) * iw;
+    const Y = v => T + (vMax - Math.max(vMin, Math.min(vMax, v))) / (vMax - vMin) * ih;
+    let s = '<svg class="ba-scope" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Integrator scope: square wave in, triangle out, over six seconds">';
+    [0, 2.5, 5].forEach(v => {
+      s += '<line x1="' + L + '" y1="' + Y(v) + '" x2="' + (W - R) + '" y2="' + Y(v) + '" style="stroke:var(--border);stroke-width:1"/>';
+      s += '<text x="' + (L - 5) + '" y="' + (Y(v) + 4) + '" font-size="10" text-anchor="end" fill="var(--ink)">' + v.toFixed(1) + " V</text>";
+    });
+    [0, 5].forEach(v => {
+      s += '<line x1="' + L + '" y1="' + Y(v) + '" x2="' + (W - R) + '" y2="' + Y(v) + '" style="stroke:var(--red);stroke-width:1.4;stroke-dasharray:5 4"/>';
+    });
+    s += '<text x="' + (W - R) + '" y="' + (Y(5) - 5) + '" font-size="10" text-anchor="end" fill="var(--red)">+rail 5 V</text>';
+    s += '<text x="' + (W - R) + '" y="' + (Y(0) + 14) + '" font-size="10" text-anchor="end" fill="var(--red)">0 V rail</text>';
+    const path = key => { let d = ""; intg.pts.forEach((p, i) => { d += (i ? "L" : "M") + X(p.t).toFixed(1) + " " + Y(p[key]).toFixed(1) + " "; }); return d; };
+    s += '<path d="' + path("vout") + '" fill="none" style="stroke:var(--green);stroke-width:2.2"/>';
+    s += '<path d="' + path("vin") + '" fill="none" style="stroke:var(--ink);stroke-width:1.6"/>';
+    const tNow = intg.phase / 999 * BG_INT.window;
+    const idx = Math.min(BG_INT.n, Math.round(tNow / BG_INT.window * BG_INT.n));
+    const p = intg.pts[idx];
+    s += '<line x1="' + X(p.t) + '" y1="' + T + '" x2="' + X(p.t) + '" y2="' + (H - B) + '" style="stroke:var(--amber);stroke-width:1.2;stroke-dasharray:3 3"/>';
+    s += '<circle cx="' + X(p.t) + '" cy="' + Y(p.vin) + '" r="4.5" fill="var(--ink)"/>';
+    s += '<circle cx="' + X(p.t) + '" cy="' + Y(p.vout) + '" r="4.5" fill="var(--green)"/>';
+    s += '<text x="' + L + '" y="' + (H - 8) + '" font-size="10" fill="var(--ink)">black: Vin (square, ±1 V about 2.5 V' + (intg.off ? ", shifted +" + intg.off.toFixed(1) + " V" : "") + ') · green: Vout — the integral, clamped at the rails</text>';
+    s += "</svg>";
+    return s;
+  }
+  function intRender() {
+    intSec.querySelector("#bgI-svg").innerHTML = intScopeSVG();
+    const idx = Math.min(BG_INT.n, Math.round(intg.phase / 999 * BG_INT.n));
+    const p = intg.pts[idx];
+    const slope = -(p.vin - BG_INT.vref) / BG_INT.rc;
+    const st = bgIntStats(intg.pts);
+    intSec.querySelector("#bgI-state").innerHTML =
+      '<div class="seq-cell"><b>' + p.t.toFixed(2) + ' s</b><span class="ry-role">time cursor</span></div>' +
+      '<div class="seq-cell"><b>' + p.vin.toFixed(2) + ' V</b><span class="ry-role">Vin now</span></div>' +
+      '<div class="seq-cell"><b>' + p.vout.toFixed(2) + ' V</b><span class="ry-role">Vout now</span></div>' +
+      '<div class="seq-cell"><b>' + (slope >= 0 ? "+" : "") + slope.toFixed(1) + ' V/s</b><span class="ry-role">slope now: −(Vin − 2.5)/RC</span></div>' +
+      '<div class="seq-cell"><b>' + st.min.toFixed(2) + " … " + st.max.toFixed(2) + ' V</b><span class="ry-role">output range over the window</span></div>' +
+      '<div class="seq-cell"><b>' + (st.firstRail === null ? "never" : st.firstRail.toFixed(2) + " s") + '</b><span class="ry-role">first touch of a rail</span></div>';
+    intSec.querySelector("#bgI-trace").textContent = intg.off === 0
+      ? "No offset: the input's mean is exactly the 2.5 V bias, so each period's up-ramp repays the down-ramp and the triangle is periodic — 1.5 V to 3.5 V, centred on the bias, forever. This is the only case that behaves, and it requires the mean to be exact."
+      : "Offset +" + intg.off.toFixed(1) + " V: the input's mean is " + (BG_INT.vref + intg.off).toFixed(1) + " V, not 2.5 V, so every period leaves the integral " + (intg.off * BG_INT.period / BG_INT.rc).toFixed(1) + " V poorer than it found it. The triangle's shape never changes — its centre walks down at " + (intg.off / BG_INT.rc).toFixed(1) + " V/s" + (bgIntStats(intg.pts).firstRail !== null ? " until the falling ramp meets the 0 V rail, after which each cycle hugs the rail: up a little on the low half, slammed back on the high half." : " — give it a few more periods and it would meet the 0 V rail the same way.") + " The cure is not a better op-amp; it is a path for the DC to escape: a resistor across C, or a switch that resets the integral.";
+  }
+  function intStop() { if (intg.timer) { clearInterval(intg.timer); intg.timer = null; intSec.querySelector("#bgI-run").textContent = "Run the sweep ▸"; } }
+  intSec.querySelector("#bgI-phase").addEventListener("input", ev => { intg.phase = +ev.target.value; intRender(); });
+  intSec.querySelector("#bgI-run").addEventListener("click", ev => {
+    if (intg.timer) { intStop(); return; }
+    ev.target.textContent = "⏸ Pause";
+    intg.timer = setInterval(() => {
+      intg.phase += 4; if (intg.phase > 999) intg.phase = 0;
+      intSec.querySelector("#bgI-phase").value = intg.phase;
+      intRender();
+    }, 40);
+  });
+  intSec.querySelector("#bgI-reset").addEventListener("click", () => { intStop(); intg.phase = 0; intSec.querySelector("#bgI-phase").value = 0; intRender(); });
+  function intLock() {
+    const dis = !intg.answered;
+    ["bgI-run", "bgI-reset", "bgI-phase"].forEach(id => { const el = intSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    intOffHost.querySelectorAll("button").forEach(b => { b.disabled = dis; });
+  }
+  sayBG(intSec.querySelector("#bgI-verify"), BG_INT_V.pass, "Load self-test — the stepped integral with no offset runs 1.50 … 3.50 V and returns to 3.50 V at 6 s without touching a rail; at +0.1 V offset it ends at 2.30 V (0.4 V of drift per period, minimum 0.50 V, no rail yet); at +0.2 V it reaches the 0 V rail inside the window and its peaks fall period by period (3.5, 2.7, 1.9 V).");
+  const bgIntQs = [
+    { q: "Predict first: a ±1 V square wave (period 2 s) drives this integrator (RC = 0.5 s). The output triangle runs between:", opts: ["2.0 V and 3.0 V", "1.5 V and 3.5 V — the slope is 1 V / 0.5 s = 2 V/s, and each half-period lasts 1 s, so the output swings 2 V peak to peak about the 2.5 V bias", "0 V and 5 V — an op-amp always uses its whole supply"], a: 1,
+      why: "The swing is set by arithmetic, not by the rails: slope × half-period = (ΔV/RC) × (T/2) = 2 V/s × 1 s = 2 V peak-to-peak, centred on the bias because the input's mean is the bias. The rails only enter when something — an offset — pushes the waveform into them." },
+    { q: "Predict first: add +0.2 V of DC offset to the same input. Over the 6 s window the output:", opts: ["Stays a clean 1.5–3.5 V triangle — the capacitor blocks DC", "Walks down 0.8 V per period and pins against the 0 V rail: the integral of the offset is a ramp, and the inverting stage walks it downward", "Walks up and pins at the 5 V rail"], a: 1,
+      why: "A capacitor in the feedback path blocks nothing — it is what makes the stage an integrator, and an integrator's DC gain is infinite. The offset integrates to a ramp of 0.2/0.5 = 0.4 V/s; the sign is negative because the input enters the inverting side. Every real integrator does this with its own millivolt-scale offset, on a longer clock." }
+  ];
+  let bgIntQi = 0;
+  function askBgIntQ() {
+    const Q = bgIntQs[bgIntQi % bgIntQs.length];
+    intSec.querySelector("#bgI-q").textContent = Q.q;
+    optBtnsBG(intSec.querySelector("#bgI-opts"), Q.opts, (i, btn) => {
+      sayBG(intSec.querySelector("#bgI-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!intg.answered) { intg.answered = true; intLock(); intRender(); }
+      intSec.querySelector("#bgI-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  intSec.querySelector("#bgI-newq").addEventListener("click", () => { bgIntQi++; askBgIntQ(); });
+  intLock(); askBgIntQ(); intRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBG(groupName, afterKey, spec) {
+    const list = $BG("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BG("menuPanel"); if (p) p.hidden = true; const mb = $BG("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBG("Computer Architecture", "riscv-pipe", {
+    key: "riscv-superscalar", label: "Superscalar RISC-V — two a cycle, one ALU",
+    hint: "The pipeline at width two: the sum in 58 cycles against 68, 13 ALU collisions, and an independent block that posts IPC 1.33",
+    search: "superscalar dual issue riscv pipeline width two instructions per cycle ipc structural hazard alu contention issue slots in-order patterson hennessy simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBG("superCard"); }
+  });
+  addMenuItemBG("Boards, Modulation & Projects", "proto-sim", {
+    key: "spi-eeprom", label: "SPI EEPROM — a 25LC chip, byte by byte",
+    hint: "WREN sets the latch, WRITE stores one byte, READ clocks it back: a stateful 25LC on the mode-0 wire, with the no-WREN and wrong-opcode traps live",
+    search: "spi eeprom 25lc 25lc256 serial memory wren write enable latch write read rdsr status register cs sclk mosi miso mode 0 nonvolatile bench simulator lab",
+    level: "intermediate", go: () => { setTopArea("advanced"); syncRail("advanced"); const pb = document.querySelector('#advPicker [data-adv="modulation"]'); if (pb) pb.click(); jumpBG("spiEeCard"); }
+  });
+  addMenuItemBG("Logic & Circuits", "op-amp", {
+    key: "opamp-integrator", label: "Op-amp integrator — triangle in, drift included",
+    hint: "A square wave integrates to a 1.5–3.5 V triangle at RC = 0.5 s; add DC offset and the integral walks the output into the 0 V rail",
+    search: "op-amp integrator opamp rc capacitor feedback triangle wave square wave dc offset drift saturation rail reset switch lossy integrator analog simulator lab",
+    level: "beginner", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBG("intCard"); }
+  });
+  (function rebuildCountsBG() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBG = { total, counts };
+  })();
+  try {
+    window.__superscalarCheck = BG_SUP_V;
+    window.__spiEepromCheck = BG_EE_V;
+    window.__opampIntegratorCheck = BG_INT_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBGSelfTest = {
+    superscalar: { pass: BG_SUP_V.pass, singleCycles: BG_SUP_V.s1.cycles, dualCycles: BG_SUP_V.s2.cycles, aluConflicts: BG_SUP_V.s2.aluConflicts, flushed: BG_SUP_V.s2.flushed, blockDualCycles: BG_SUP_V.b2.cycles, blockIpc: BG_SUP_V.b2.ipc },
+    spiEeprom: { pass: BG_EE_V.pass, readErased: BG_EE_V.readErased, writeOk: BG_EE_V.writeOk, readBack: BG_EE_V.readBack, noWren: BG_EE_V.noWren, wrongOp: BG_EE_V.wrongOp },
+    integrator: { pass: BG_INT_V.pass, zeroMin: BG_INT_V.zero.min, zeroMax: BG_INT_V.zero.max, off1End: BG_INT_V.off1.end, off2FirstRail: BG_INT_V.off2.firstRail },
+    counts: window.__countsBG,
+    pass: BG_SUP_V.pass && BG_EE_V.pass && BG_INT_V.pass &&
+      !!$BG("superCard") && !!$BG("spiEeCard") && !!$BG("intCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="riscv-superscalar"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="spi-eeprom"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="opamp-integrator"]')
+  };
+})();
+</script>
