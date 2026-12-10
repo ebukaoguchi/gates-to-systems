@@ -43389,3 +43389,630 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BH — Tomasulo, sigma-delta ADC, copy-on-write fork ===== */
+.bhx-bits{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all;line-height:1.7}
+.bhx-bits .b1{color:var(--green);font-weight:700}
+.bhx-wrap{overflow-x:auto}
+</style>
+
+<script>
+/* ================================================================
+   ROUND BH — three new labs:
+   1) tomasulo — "Out of order — Tomasulo and the reorder buffer"
+      (Computer Architecture, card after superCard, menu after
+      riscv-superscalar). Seven instructions issue in order into
+      reservation stations and a reorder buffer. I1 is a load
+      with 6-cycle latency; I2 truly depends on it and waits.
+      I3-I5 are independent work that executes around the stall,
+      I4 writes r1 again — a false (WAR/WAW) dependency that
+      register renaming dissolves — and retirement stays in
+      program order, two per cycle, so the architectural state
+      is exactly the in-order result. The same engine runs three
+      ways, computed not scripted: out-of-order with renaming
+      finishes in 11 cycles, out-of-order without renaming in
+      12 (I4 waits for I2), and in-order execution in 14.
+   2) sigma-delta-adc — "Sigma-delta ADC — one bit, many times"
+      (Logic & Circuits, card after flashAdcCard, menu after
+      flash-adc). The third ADC architecture after flash and
+      SAR: an integrator, a comparator and a 1-bit feedback DAC
+      oversample the input, and a decimation counter averages
+      the bitstream into a reading. The bitstream is computed
+      clock by clock from the loop, never canned; the average
+      of N bits lands within 1/N of full scale of the input,
+      so quadrupling the oversampling ratio quarters the
+      resolution step and quadruples the conversion time.
+   3) cow-fork — "Copy-on-write fork — share first, copy on
+      write" (Operating Systems, card after rwCard, menu after
+      readers-writers). Six parent pages; fork shares every
+      frame read-only with reference count 2 and copies nothing.
+      The first write to a shared page faults, copies just that
+      page, and drops the old frame back to one reference; a
+      second write to the now-private page does not fault.
+      Pages copied are counted against the eager-copy fork
+      that would copy all six up front.
+   Everything loads paused; every lab controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBH() {
+  const $BH = id => document.getElementById(id);
+  function jumpBH(id) { const el = id && $BH(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBH(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBH(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBH(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBH(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bhval = it.v;
+      b.setAttribute("aria-pressed", it.v === cur ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+
+  /* ================================================================
+     1) TOMASULO — the model. Issue 1/cycle in order into
+     reservation stations + ROB; an instruction executes when
+     its operands have arrived (value or CDB broadcast) and a
+     unit is free (1 load unit, 2 ALUs); results broadcast on
+     the common data bus at the end of the last execute cycle;
+     retirement is in program order, 2/cycle, and is the only
+     writer of architectural registers. Renaming: a register
+     allocation table maps each architectural register to the
+     tag of its youngest writer, so WAR/WAW pairs never wait.
+     Without renaming, a writer additionally waits for older
+     readers and writers of its destination. In-order mode
+     forbids executing past any older unbroadcast instruction.
+     ================================================================ */
+  const BH_TOM_PROG = [
+    { id: 1, text: "LD  r1, [x]", op: "LD", dest: "r1", srcs: [], lat: 6, fn: () => 10 },
+    { id: 2, text: "ADD r2, r1, r1", op: "ADD", dest: "r2", srcs: ["r1", "r1"], lat: 1, fn: v => v[0] + v[1] },
+    { id: 3, text: "ADD r3, r4, r4", op: "ADD", dest: "r3", srcs: ["r4", "r4"], lat: 1, fn: v => v[0] + v[1] },
+    { id: 4, text: "ADD r1, r3, r3", op: "ADD", dest: "r1", srcs: ["r3", "r3"], lat: 1, fn: v => v[0] + v[1] },
+    { id: 5, text: "ADD r3, r3, r3", op: "ADD", dest: "r3", srcs: ["r3", "r3"], lat: 1, fn: v => v[0] + v[1] },
+    { id: 6, text: "ADD r5, r2, r1", op: "ADD", dest: "r5", srcs: ["r2", "r1"], lat: 1, fn: v => v[0] + v[1] },
+    { id: 7, text: "ADD r6, r5, r4", op: "ADD", dest: "r6", srcs: ["r5", "r4"], lat: 1, fn: v => v[0] + v[1] }
+  ];
+  function bhTomSim(mode) {
+    const ooo = mode !== "inorder", rename = mode === "ooo";
+    const arch = { r1: 0, r2: 0, r3: 0, r4: 5, r5: 0, r6: 0 };
+    const rat = {};
+    const ins = BH_TOM_PROG.map(p => ({ id: p.id, text: p.text, op: p.op, dest: p.dest, srcs: p.srcs, lat: p.lat, fn: p.fn,
+      state: "wait", issue: 0, execStart: 0, execEnd: 0, bcast: 0, retire: 0, operands: null, result: null }));
+    const byId = id => ins[id - 1];
+    let cycle = 0, nextIssue = 0, retired = 0, lastEvents = [];
+    function step() {
+      if (retired >= ins.length) return false;
+      cycle++; lastEvents = [];
+      for (let rw = 0; rw < 2; rw++) {
+        const head = ins[retired];
+        if (head && head.bcast && head.bcast < cycle) {
+          head.state = "retired"; head.retire = cycle; arch[head.dest] = head.result; retired++;
+          lastEvents.push("retire I" + head.id + " (" + head.dest + " = " + head.result + ")");
+        } else break;
+      }
+      let aluFree = 2 - ins.filter(i => i.state === "exec" && i.op === "ADD").length;
+      for (const i of ins) {
+        if (i.state !== "rs") continue;
+        if (!ooo && ins.some(o => o.id < i.id && !o.bcast)) continue;
+        if (!i.operands.every(o => o.ready)) continue;
+        if (i.op === "ADD" && aluFree <= 0) continue;
+        if (i.op === "ADD") aluFree--;
+        i.state = "exec"; i.execStart = cycle; i.execEnd = cycle + i.lat - 1;
+        i.result = i.fn(i.operands.map(o => o.value));
+        lastEvents.push("execute I" + i.id + " " + i.text + " → " + i.result);
+      }
+      for (const i of ins) if (i.state === "exec" && i.execEnd === cycle) {
+        i.state = "done"; i.bcast = cycle;
+        for (const j of ins) if (j.state === "rs") j.operands.forEach(o => { if (o.tag === i.id) { o.ready = true; o.value = i.result; } });
+        lastEvents.push("CDB broadcast I" + i.id + " = " + i.result);
+      }
+      if (nextIssue < ins.length) {
+        const i = ins[nextIssue]; i.issue = cycle; i.state = "rs";
+        i.operands = i.srcs.map(r => {
+          if (rename) {
+            const t = rat[r];
+            if (t && !byId(t).bcast) return { reg: r, tag: t, ready: false, value: null };
+            if (t) return { reg: r, tag: null, ready: true, value: byId(t).result };
+            return { reg: r, tag: null, ready: true, value: arch[r] };
+          }
+          const w = ins.slice().reverse().find(o => o.id < i.id && o.dest === r);
+          if (w && !w.bcast) return { reg: r, tag: w.id, ready: false, value: null };
+          return { reg: r, tag: null, ready: true, value: w ? w.result : arch[r] };
+        });
+        if (!rename) {
+          ins.filter(o => o.id < i.id && (o.srcs.indexOf(i.dest) >= 0 || o.dest === i.dest))
+             .forEach(o => { if (!o.bcast) i.operands.push({ reg: "(hazard)", tag: o.id, ready: false, value: null }); });
+        }
+        if (rename) rat[i.dest] = i.id;
+        nextIssue++;
+        lastEvents.push("issue I" + i.id + " " + i.text + " into its reservation station");
+      }
+      return true;
+    }
+    function runAll() { let guard = 0; while (retired < ins.length && guard++ < 200) step(); return totals(); }
+    function totals() {
+      return { mode, cycles: cycle, complete: retired >= ins.length,
+        arch: { r1: arch.r1, r2: arch.r2, r3: arch.r3, r4: arch.r4, r5: arch.r5, r6: arch.r6 },
+        rows: ins.map(i => ({ id: i.id, text: i.text, issue: i.issue, execStart: i.execStart, bcast: i.bcast, retire: i.retire, result: i.result, state: i.state })) };
+    }
+    return { step, runAll, totals, state: () => ({ cycle, retired, lastEvents: lastEvents.slice(),
+      rows: ins.map(i => ({ id: i.id, text: i.text, state: i.state, issue: i.issue, execStart: i.execStart, bcast: i.bcast, retire: i.retire, result: i.result,
+        waitingOn: i.state === "rs" ? i.operands.filter(o => !o.ready).map(o => "I" + o.tag) : [] })),
+      arch: { r1: arch.r1, r2: arch.r2, r3: arch.r3, r4: arch.r4, r5: arch.r5, r6: arch.r6 } }) };
+  }
+  function bhTomVerify() {
+    const a = bhTomSim("ooo").runAll(), b = bhTomSim("norename").runAll(), c = bhTomSim("inorder").runAll();
+    const fin = t => t.complete && t.arch.r1 === 20 && t.arch.r2 === 20 && t.arch.r3 === 20 && t.arch.r4 === 5 && t.arch.r5 === 40 && t.arch.r6 === 45;
+    const retireOrder = t => t.rows.every((r, i) => i === 0 || r.retire >= t.rows[i - 1].retire);
+    return { ooo: a, norename: b, inorder: c,
+      pass: a.cycles === 11 && b.cycles === 12 && c.cycles === 14 && fin(a) && fin(b) && fin(c) &&
+        retireOrder(a) && a.rows[2].execStart === 4 && a.rows[1].execStart === 8 &&
+        a.rows[3].execStart === 5 && b.rows[3].execStart === 9 && c.rows[2].execStart === 9 };
+  }
+  const BH_TOM_V = bhTomVerify();
+
+  /* CARD — tomasulo, after superCard. */
+  const tom = { mode: "ooo", answered: false, sim: null, totals: null };
+  const tomSec = document.createElement("section");
+  tomSec.className = "card stage-card"; tomSec.id = "tomasuloCard"; tomSec.style.marginTop = "16px";
+  tomSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · out-of-order execution</span>' +
+    "<h2>Out of order — Tomasulo and the reorder buffer</h2>" +
+    '<p class="what">Width alone stalls on dependencies. This machine issues seven instructions <b>in order</b> into <b>reservation stations</b>, executes each one the cycle its operands arrive over the <b>common data bus</b>, and <b>retires in program order</b> from the reorder buffer, two per cycle. I1 is a slow load (6 cycles); I2 truly depends on it and must wait. I3 to I5 do not, and run around the stall. I4 writes r1 again: a false dependency that <b>register renaming</b> dissolves. Same engine, three policies, all computed: out-of-order with renaming, out-of-order without it, and in-order execution. The final registers are identical every way — only the cycles differ.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Policy:</span><span class="seg" role="group" aria-label="Execution policy" id="bhT-modeSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn" id="bhT-step">Step one cycle</button>' +
+    '<button type="button" class="btn primary" id="bhT-run">Run to the end</button>' +
+    '<button type="button" class="btn" id="bhT-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bhT-state" aria-live="polite"></div>' +
+    '<div class="bhx-wrap"><table class="bcx-pipe" id="bhT-table" aria-label="Tomasulo schedule: issue, execute, broadcast and retire cycle per instruction"></table></div>' +
+    '<div class="decimal-line" id="bhT-cmp" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bhT-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bhT-q"></span><span id="bhT-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bhT-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bhT-newq">New question</button>' +
+    '<button type="button" class="btn" data-bhtlink="super">Width first — the superscalar lab →</button>' +
+    '<button type="button" class="btn" data-bhtlink="pipe">One lane — the pipeline lab →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: issue is in order, execution is dataflow order, retirement is program order. Renaming maps each architectural register to the youngest in-flight writer, so only true (RAW) dependencies constrain execution; WAR and WAW pairs are artefacts of a small register namespace. The reorder buffer is what makes the illusion safe: results may complete in any order, but architectural state changes only at the head, which is also where a precise exception can be taken.</p>';
+  const superElBH = $BH("superCard");
+  if (superElBH && superElBH.parentNode) superElBH.parentNode.insertBefore(tomSec, superElBH.nextSibling);
+  else { const ah = $BH("sys-cache"); if (ah && ah.parentNode) ah.parentNode.appendChild(tomSec); }
+  tomSec.querySelector("[data-bhtlink='super']").addEventListener("click", () => { if (!clickMenuKeyBH("riscv-superscalar")) jumpBH("tomasuloCard"); });
+  tomSec.querySelector("[data-bhtlink='pipe']").addEventListener("click", () => { if (!clickMenuKeyBH("riscv-pipe")) jumpBH("tomasuloCard"); });
+  const tomSeg = tomSec.querySelector("#bhT-modeSeg");
+  segBH(tomSeg, [
+    { v: "ooo", label: "Out of order + renaming" },
+    { v: "norename", label: "Out of order, no renaming" },
+    { v: "inorder", label: "In-order execution" }
+  ], tom.mode, v => { tom.mode = v; tomReset(); });
+  function tomReset() { tom.sim = bhTomSim(tom.mode); tom.totals = null; tomRender(); }
+  function tomRender() {
+    const st = tom.sim.state();
+    tomSec.querySelector("#bhT-state").innerHTML = "<b>Cycle " + st.cycle + "</b> · retired " + st.retired + " of 7" +
+      (st.lastEvents.length ? "<br>" + st.lastEvents.join(" · ") : "<br>Loaded paused. Step one cycle to issue I1.") +
+      "<br>Architectural registers (written only at retire): r1 = " + st.arch.r1 + " · r2 = " + st.arch.r2 + " · r3 = " + st.arch.r3 + " · r4 = " + st.arch.r4 + " · r5 = " + st.arch.r5 + " · r6 = " + st.arch.r6;
+    let html = '<tr><th class="bcx-rowlab">Instruction</th><th>Issue</th><th>Execute</th><th>CDB</th><th>Retire</th><th>Result</th><th>Status</th></tr>';
+    st.rows.forEach(r => {
+      const status = r.state === "wait" ? "not issued" : r.state === "rs" ? (r.waitingOn.length ? "in RS, waiting on " + r.waitingOn.join(", ") : "in RS, ready") :
+        r.state === "exec" ? "executing" : r.state === "done" ? "done, in ROB" : "retired";
+      html += '<tr><td class="bcx-rowlab">I' + r.id + " " + r.text + "</td><td>" + (r.issue || "—") + "</td><td>" + (r.execStart || "—") +
+        "</td><td>" + (r.bcast || "—") + "</td><td>" + (r.retire || "—") + "</td><td>" + (r.result === null ? "—" : r.result) + "</td><td>" + status + "</td></tr>";
+    });
+    tomSec.querySelector("#bhT-table").innerHTML = html;
+    tomSec.querySelector("#bhT-cmp").textContent = tom.totals ?
+      "Finished in " + tom.totals.cycles + " cycles. Same program, three policies: out-of-order + renaming " + BH_TOM_V.ooo.cycles +
+      " · out-of-order without renaming " + BH_TOM_V.norename.cycles + " · in-order execution " + BH_TOM_V.inorder.cycles +
+      ". Final registers identical all three ways: r1 = 20, r2 = 20, r3 = 20, r5 = 40, r6 = 45. I3 executed at cycle 4, four cycles before the I2 it nominally follows." : "";
+  }
+  tomSec.querySelector("#bhT-step").addEventListener("click", () => { tom.sim.step(); const t = tom.sim.totals(); if (t.complete) tom.totals = t; tomRender(); });
+  tomSec.querySelector("#bhT-run").addEventListener("click", () => { tom.totals = tom.sim.runAll(); tomRender(); });
+  tomSec.querySelector("#bhT-reset").addEventListener("click", tomReset);
+  function tomLock() {
+    const dis = !tom.answered;
+    ["bhT-step", "bhT-run", "bhT-reset"].forEach(id => { const el = tomSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    tomSeg.querySelectorAll("button").forEach(b => { b.disabled = dis; });
+  }
+  sayBH(tomSec.querySelector("#bhT-verify"), BH_TOM_V.pass,
+    "Load self-test — out-of-order + renaming " + BH_TOM_V.ooo.cycles + " cycles, without renaming " + BH_TOM_V.norename.cycles +
+    ", in-order " + BH_TOM_V.inorder.cycles + "; final architectural state identical and equal to the in-order result; retirement in program order.");
+  const bhTomQs = [
+    { q: "Predict first: I2 (ADD r2, r1, r1) waits on the 6-cycle load I1. I3 (ADD r3, r4, r4) comes after I2 in the program and depends on nothing. In the out-of-order machine, I3 executes:", opts: ["After I2 — program order is execution order", "At cycle 4, four cycles before I2 — its operands are ready, so its reservation station fires", "Never — the load blocks the whole machine"], a: 1,
+      why: "Execution order is dataflow order. I3 operands (r4 = 5) are ready at issue, so it executes at cycle 4 and broadcasts 10 while I2 still waits for the load. Retirement is what stays in order: I3 does not retire until cycle 9, after I1 and I2." },
+    { q: "Predict first: I4 (ADD r1, r3, r3) writes r1, which I1 writes and I2 reads. With register renaming, I4 executes at cycle 5. Without renaming it executes at:", opts: ["Cycle 5 — renaming changes nothing here", "Cycle 9 — it must wait until I2 has read the old r1 and I1 has finished writing it", "Cycle 3 — before it issues"], a: 1,
+      why: "I4 dependency on r1 is false: it neither reads the load result nor feeds I2. Renaming gives I4 a fresh physical register, so only its true input (r3) matters. Without renaming, WAR and WAW hazards serialise it behind I2, and the whole program costs one more cycle: 12 against 11." },
+    { q: "Predict first: total cycles for the seven instructions, out-of-order with renaming against in-order execution?", opts: ["11 against 14 — the independent work hides inside the load latency", "7 against 7 — seven instructions, seven cycles either way", "14 against 11 — out-of-order bookkeeping costs more than it saves"], a: 0,
+      why: "In-order execution idles behind I2 for the whole load latency, then runs I3 to I7 one after another. Out of order, I3 to I5 complete during the stall, so when the load lands only the true chain I2, I6, I7 remains: 11 cycles against 14, with identical final registers." }
+  ];
+  let bhTomQi = 0;
+  function askBhTomQ() {
+    const Q = bhTomQs[bhTomQi % bhTomQs.length];
+    tomSec.querySelector("#bhT-q").textContent = Q.q;
+    optBtnsBH(tomSec.querySelector("#bhT-opts"), Q.opts, (i, btn) => {
+      sayBH(tomSec.querySelector("#bhT-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!tom.answered) { tom.answered = true; tomLock(); tomRender(); }
+      tomSec.querySelector("#bhT-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  tomSec.querySelector("#bhT-newq").addEventListener("click", () => { bhTomQi++; askBhTomQ(); });
+  tomLock(); askBhTomQ(); tomReset();
+
+  /* ================================================================
+     2) SIGMA-DELTA ADC — the model. First-order modulator:
+     each clock the comparator reads the integrator sign and
+     emits one bit; the 1-bit feedback DAC subtracts that bit
+     (0 or full scale) from the input and the difference
+     integrates. The loop forces the long-run density of ones
+     to equal Vin/Vref, so averaging N bits (decimation by
+     counting) reads the input with an error under one count:
+     |average - Vin/Vref| <= 1/N. Nothing is canned: every
+     bit comes from stepping the integrator.
+     ================================================================ */
+  const BH_SD_VREF = 3.3, BH_SD_FCLK = 256000;
+  function bhSdRun(frac, n) {
+    let integ = 0; const bits = [];
+    for (let i = 0; i < n; i++) { const b = integ >= 0 ? 1 : 0; bits.push(b); integ += frac - b; }
+    const ones = bits.reduce((s, b) => s + b, 0);
+    return { bits, ones, avg: ones / n, integ };
+  }
+  function bhSdVerify() {
+    const xs = [0.1, 0.3, 0.5, 0.7, 0.9];
+    const conv = xs.every(x => Math.abs(bhSdRun(x, 256).avg - x) <= 1 / 256 + 1e-12);
+    const shrink = Math.abs(bhSdRun(0.3, 256).avg - 0.3) < Math.abs(bhSdRun(0.3, 16).avg - 0.3);
+    const exact75 = bhSdRun(0.75, 64).ones === 48;
+    return { conv, shrink, exact75, pass: conv && shrink && exact75 };
+  }
+  const BH_SD_V = bhSdVerify();
+
+  /* CARD — sigma-delta-adc, after flashAdcCard. */
+  const sd = { vin: 2.31, osr: 64, answered: false, integ: 0, bits: [], timer: null };
+  const sdSec = document.createElement("section");
+  sdSec.className = "card stage-card"; sdSec.id = "sigmaDeltaCard"; sdSec.style.marginTop = "16px";
+  sdSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · sigma-delta ADC</span>' +
+    "<h2>Sigma-delta ADC — one bit, many times</h2>" +
+    '<p class="what">Flash converts in one step with 2<sup>n</sup>−1 comparators; SAR hunts bit by bit. The third architecture uses <b>one comparator, very often</b>: an <b>integrator</b> accumulates the difference between the input and a <b>1-bit feedback DAC</b>, the comparator emits a bit each clock, and the loop forces the <b>density of ones</b> to equal Vin/Vref. A <b>decimation counter</b> averages the bitstream into a reading. More oversampling, finer resolution, slower conversion — the trade is exact, and every bit below is computed by stepping the loop.</p>' +
+    '<div class="lab-row"><label style="font-size:13px">Vin <input type="range" id="bhD-vin" min="0" max="3.3" step="0.01" value="2.31" aria-label="Input voltage"> <b id="bhD-vinVal">2.31 V</b></label>' +
+    '<span style="font-size:13px">Oversampling ratio:</span><span class="seg" role="group" aria-label="Oversampling ratio" id="bhD-osrSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn" id="bhD-step">Step 8 clocks</button>' +
+    '<button type="button" class="btn primary" id="bhD-run">Run one conversion</button>' +
+    '<button type="button" class="btn" id="bhD-play">▶ Play</button>' +
+    '<button type="button" class="btn" id="bhD-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bhD-state" aria-live="polite"></div>' +
+    '<div class="bhx-bits" id="bhD-bits" aria-label="Modulator bitstream"></div>' +
+    '<div class="bhx-wrap"><table class="bcx-pipe" id="bhD-table" aria-label="Oversampling trade: resolution step, conversion time and reading at each ratio"></table></div>' +
+    '<div class="decimal-line" id="bhD-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bhD-q"></span><span id="bhD-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bhD-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bhD-newq">New question</button>' +
+    '<button type="button" class="btn" data-bhdlink="flash">One step — the flash ADC →</button>' +
+    '<button type="button" class="btn" data-bhdlink="sar">Bit by bit — the SAR ADC →</button>' +
+    '<button type="button" class="btn" data-bhdlink="intg">The integrator it reuses →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the loop is a first-order noise shaper. Quantisation error is pushed to high frequencies, where the decimation average removes it; averaging N bits bounds the reading error by one count, Vref/N, so each doubling of the oversampling ratio buys one bit of resolution from the counter alone. Production converters use higher-order modulators and sinc filters to gain roughly 1.5 bits per doubling, which is why this architecture owns audio and precision sensor front ends.</p>';
+  const flashElBH = $BH("flashAdcCard");
+  if (flashElBH && flashElBH.parentNode) flashElBH.parentNode.insertBefore(sdSec, flashElBH.nextSibling);
+  else { const ch = $BH("sys-cache"); if (ch && ch.parentNode) ch.parentNode.appendChild(sdSec); }
+  sdSec.querySelector("[data-bhdlink='flash']").addEventListener("click", () => { if (!clickMenuKeyBH("flash-adc")) jumpBH("sigmaDeltaCard"); });
+  sdSec.querySelector("[data-bhdlink='sar']").addEventListener("click", () => { if (!clickMenuKeyBH("sar-adc")) jumpBH("sigmaDeltaCard"); });
+  sdSec.querySelector("[data-bhdlink='intg']").addEventListener("click", () => { if (!clickMenuKeyBH("opamp-integrator")) jumpBH("sigmaDeltaCard"); });
+  const sdSeg = sdSec.querySelector("#bhD-osrSeg");
+  segBH(sdSeg, [{ v: 16, label: "16" }, { v: 64, label: "64" }, { v: 256, label: "256" }], sd.osr, v => { sd.osr = v; sdReset(); });
+  function sdStop() { if (sd.timer) { clearInterval(sd.timer); sd.timer = null; sdSec.querySelector("#bhD-play").textContent = "▶ Play"; } }
+  function sdReset() { sdStop(); sd.integ = 0; sd.bits = []; sdRender(); }
+  function sdClock(k) {
+    const frac = sd.vin / BH_SD_VREF;
+    for (let i = 0; i < k && sd.bits.length < sd.osr; i++) {
+      const b = sd.integ >= 0 ? 1 : 0; sd.bits.push(b); sd.integ += frac - b;
+    }
+    if (sd.bits.length >= sd.osr) sdStop();
+    sdRender();
+  }
+  function sdRender() {
+    const n = sd.bits.length, ones = sd.bits.reduce((s, b) => s + b, 0);
+    const reading = n ? ones / n * BH_SD_VREF : null;
+    sdSec.querySelector("#bhD-vinVal").textContent = sd.vin.toFixed(2) + " V";
+    sdSec.querySelector("#bhD-state").innerHTML =
+      "Clocks this conversion: <b>" + n + " / " + sd.osr + "</b> · ones: <b>" + ones + "</b> · integrator: " + sd.integ.toFixed(3) + " (full-scale units)" +
+      (n ? "<br>Decimated reading so far: <b>" + reading.toFixed(3) + " V</b> against Vin " + sd.vin.toFixed(2) + " V · error " +
+        Math.abs(reading - sd.vin).toFixed(3) + " V" + (n >= sd.osr ? " · conversion complete: " + ones + " ones in " + sd.osr + " clocks." : "") :
+        "<br>Loaded paused. Step the modulator clock and watch the density of ones settle on Vin/Vref = " + (sd.vin / BH_SD_VREF).toFixed(3) + ".");
+    sdSec.querySelector("#bhD-bits").innerHTML = sd.bits.length ?
+      sd.bits.map(b => b ? '<span class="b1">1</span>' : "0").join("") : "(bitstream appears here)";
+    let html = '<tr><th class="bcx-rowlab">Oversampling ratio</th><th>Resolution step</th><th>Conversion time</th><th>Output rate</th><th>Reading at this Vin</th></tr>';
+    [16, 64, 256].forEach(osr => {
+      const r = bhSdRun(sd.vin / BH_SD_VREF, osr);
+      html += '<tr><td class="bcx-rowlab">' + osr + (osr === sd.osr ? " (selected)" : "") + "</td><td>" + (BH_SD_VREF / osr * 1000).toFixed(1) +
+        " mV</td><td>" + (osr / BH_SD_FCLK * 1e6).toFixed(1) + " µs</td><td>" + (BH_SD_FCLK / osr / 1000).toFixed(0) +
+        " kS/s</td><td>" + (r.avg * BH_SD_VREF).toFixed(3) + " V (" + r.ones + " ones)</td></tr>";
+    });
+    sdSec.querySelector("#bhD-table").innerHTML = html;
+  }
+  sdSec.querySelector("#bhD-vin").addEventListener("input", ev => { sd.vin = parseFloat(ev.target.value); sdReset(); });
+  sdSec.querySelector("#bhD-step").addEventListener("click", () => sdClock(8));
+  sdSec.querySelector("#bhD-run").addEventListener("click", () => sdClock(sd.osr));
+  sdSec.querySelector("#bhD-reset").addEventListener("click", sdReset);
+  sdSec.querySelector("#bhD-play").addEventListener("click", ev => {
+    if (sd.timer) { sdStop(); return; }
+    if (sd.bits.length >= sd.osr) sdReset();
+    ev.target.textContent = "⏸ Pause";
+    sd.timer = setInterval(() => sdClock(4), 120);
+  });
+  function sdLock() {
+    const dis = !sd.answered;
+    ["bhD-vin", "bhD-step", "bhD-run", "bhD-play", "bhD-reset"].forEach(id => { const el = sdSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    sdSeg.querySelectorAll("button").forEach(b => { b.disabled = dis; });
+  }
+  sayBH(sdSec.querySelector("#bhD-verify"), BH_SD_V.pass,
+    "Load self-test — at OSR 256 the decimated average lands within 1/256 of full scale of the input at 10, 30, 50, 70 and 90 percent of full scale; error shrinks as the ratio grows; 75 percent input gives exactly 48 ones in 64 clocks.");
+  const bhSdQs = [
+    { q: "Predict first: Vin sits at 75 percent of full scale (2.475 V of 3.3 V) and the oversampling ratio is 64. The conversion contains how many ones?", opts: ["16 — the comparator is mostly off", "48 — the density of ones equals Vin/Vref, and 0.75 × 64 = 48", "64 — above half scale the output saturates high"], a: 1,
+      why: "The feedback loop balances itself: every 1 subtracts a full-scale unit from the integrator, every 0 lets the input charge it up. Equilibrium needs ones exactly 75 percent of the time, so the decimation counter reads 48 and reports 48/64 × 3.3 V = 2.475 V." },
+    { q: "Predict first: the oversampling ratio goes from 64 to 256. The resolution step and the conversion time:", opts: ["Step quarters to about 12.9 mV; conversion takes four times as long", "Step halves; conversion time is unchanged", "Both improve: finer step and faster conversion"], a: 0,
+      why: "Averaging N bits resolves steps of Vref/N: 3.3/64 is about 51.6 mV, 3.3/256 about 12.9 mV. The price is time: at a 256 kHz modulator clock the conversion stretches from 250 µs to 1 ms, and the output rate falls from 4 kS/s to 1 kS/s. Speed for resolution is the whole trade." },
+    { q: "Predict first: Vin is small, 10 percent of full scale. The bitstream looks like:", opts: ["A steady stream of ones with occasional zeros", "Mostly zeros with a one roughly every ten clocks", "Alternating 101010 regardless of Vin"], a: 1,
+      why: "Density carries the value: 10 percent of full scale means ones 10 percent of the time. The integrator charges slowly from the small input and each 1 knocks it back by a full unit, so ones arrive spaced about ten clocks apart. Alternating bits are the 50 percent case." }
+  ];
+  let bhSdQi = 0;
+  function askBhSdQ() {
+    const Q = bhSdQs[bhSdQi % bhSdQs.length];
+    sdSec.querySelector("#bhD-q").textContent = Q.q;
+    optBtnsBH(sdSec.querySelector("#bhD-opts"), Q.opts, (i, btn) => {
+      sayBH(sdSec.querySelector("#bhD-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!sd.answered) { sd.answered = true; sdLock(); sdRender(); }
+      sdSec.querySelector("#bhD-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  sdSec.querySelector("#bhD-newq").addEventListener("click", () => { bhSdQi++; askBhSdQ(); });
+  sdLock(); askBhSdQ(); sdReset();
+
+  /* ================================================================
+     3) COPY-ON-WRITE FORK — the model. Frames carry a value
+     and a reference count; each process has a page table of
+     {frame, writable}. fork points the child table at the
+     parent frames, marks both sides read-only and bumps every
+     refcount — zero pages copied. A write to a read-only
+     shared page faults: allocate a frame, copy the value,
+     drop the old refcount, mark the writer page writable.
+     A write to a private page just stores. Reads never fault.
+     ================================================================ */
+  const BH_COW_PAGES = 6;
+  function bhCowNew() {
+    const frames = [];
+    for (let i = 0; i < BH_COW_PAGES; i++) frames.push({ value: (i + 1) * 10, ref: 1 });
+    const parent = frames.map((f, i) => ({ frame: i, writable: true }));
+    let child = null, faults = 0, copied = 0;
+    function fork() {
+      if (child) return false;
+      child = parent.map(p => ({ frame: p.frame, writable: false }));
+      parent.forEach(p => { p.writable = false; frames[p.frame].ref++; });
+      return true;
+    }
+    function write(who, page) {
+      const table = who === "child" ? child : parent;
+      if (!table) return null;
+      const pte = table[page];
+      let fault = false;
+      if (!pte.writable) {
+        fault = true; faults++; copied++;
+        const old = frames[pte.frame]; old.ref--;
+        frames.push({ value: old.value, ref: 1 });
+        pte.frame = frames.length - 1; pte.writable = true;
+      }
+      frames[pte.frame].value += 1;
+      return { fault, value: frames[pte.frame].value };
+    }
+    function read(who, page) {
+      const table = who === "child" ? child : parent;
+      return table ? frames[table[page].frame].value : null;
+    }
+    function snapshot() {
+      return { forked: !!child, faults, copied,
+        shared: child ? parent.filter((p, i) => p.frame === child[i].frame).length : 0,
+        rows: parent.map((p, i) => ({ page: i,
+          parentFrame: p.frame, parentValue: frames[p.frame].value, parentWritable: p.writable,
+          childFrame: child ? child[i].frame : null,
+          childValue: child ? frames[child[i].frame].value : null,
+          childWritable: child ? child[i].writable : null,
+          ref: frames[p.frame].ref })) };
+    }
+    return { fork, write, read, snapshot };
+  }
+  function bhCowVerify() {
+    const m = bhCowNew();
+    const preFork = m.snapshot();
+    m.fork();
+    const afterFork = m.snapshot();
+    const w1 = m.write("child", 2);
+    const afterW1 = m.snapshot();
+    const w2 = m.write("child", 2);
+    const w3 = m.write("parent", 0);
+    const afterAll = m.snapshot();
+    return { preFork, afterFork, w1, w2, w3, afterW1, afterAll,
+      pass: afterFork.shared === 6 && afterFork.copied === 0 && afterFork.rows.every(r => r.ref === 2) &&
+        w1.fault === true && afterW1.copied === 1 && afterW1.rows[2].parentValue === 30 && afterW1.rows[2].childValue === 31 &&
+        afterW1.rows[2].ref === 1 && w2.fault === false && w3.fault === true &&
+        afterAll.copied === 2 && afterAll.faults === 2 && m.read("child", 0) === 10 && m.read("parent", 0) === 11 };
+  }
+  const BH_COW_V = bhCowVerify();
+
+  /* CARD — cow-fork, after rwCard. */
+  const cow = { answered: false, model: bhCowNew(), last: "Loaded paused: one parent process, six private pages. Answer the prediction, then fork." };
+  const cowSec = document.createElement("section");
+  cowSec.className = "card stage-card"; cowSec.id = "cowForkCard"; cowSec.style.marginTop = "16px";
+  cowSec.innerHTML =
+    '<span class="stage-tag">Operating Systems · copy-on-write fork</span>' +
+    "<h2>Copy-on-write fork — share first, copy on write</h2>" +
+    '<p class="what">fork looks like it copies the whole address space. It does not. The child page table points at the <b>same frames</b>, both sides are marked <b>read-only</b>, and each frame <b>reference count</b> rises to 2 — zero pages copied. The first <b>write</b> to a shared page faults, and the kernel copies just that page; reads never fault, and a second write to the now-private page is free. Write pages below and count copies against the eager fork that would copy all six up front.</p>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bhC-fork">fork()</button>' +
+    '<button type="button" class="btn" id="bhC-reset">Reset</button></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Child writes page:</span><span id="bhC-childBtns" style="display:flex;gap:6px;flex-wrap:wrap"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Parent writes page:</span><span id="bhC-parentBtns" style="display:flex;gap:6px;flex-wrap:wrap"></span></div>' +
+    '<div class="seq-state" id="bhC-state" aria-live="polite"></div>' +
+    '<div class="bhx-wrap"><table class="bcx-pipe" id="bhC-table" aria-label="Page tables, frames, values, permissions and reference counts"></table></div>' +
+    '<div class="decimal-line" id="bhC-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bhC-q"></span><span id="bhC-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bhC-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bhC-newq">New question</button>' +
+    '<button type="button" class="btn" data-bhclink="fork">How many processes — the fork tree →</button>' +
+    '<button type="button" class="btn" data-bhclink="paging">Page replacement →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: copy-on-write turns fork from O(address space) copying into O(page table) sharing, deferring each page copy to its first write — and most pages are never written before exec replaces the image entirely, which is why fork-then-exec is cheap. The reference count is the whole mechanism: copy exactly when refcount exceeds 1 and a write arrives; when it falls back to 1 the survivor page can be made writable again.</p>';
+  const rwElBH = $BH("rwCard");
+  if (rwElBH && rwElBH.parentNode) rwElBH.parentNode.insertBefore(cowSec, rwElBH.nextSibling);
+  else { const oh = $BH("sys-paging"); if (oh && oh.parentNode) oh.parentNode.appendChild(cowSec); }
+  cowSec.querySelector("[data-bhclink='fork']").addEventListener("click", () => { if (!clickMenuKeyBH("os-fork")) jumpBH("cowForkCard"); });
+  cowSec.querySelector("[data-bhclink='paging']").addEventListener("click", () => { if (!clickMenuKeyBH("sys-paging")) jumpBH("cowForkCard"); });
+  function cowWriteBtns(hostId, who) {
+    const host = cowSec.querySelector("#" + hostId); host.innerHTML = "";
+    for (let p = 0; p < BH_COW_PAGES; p++) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = "page " + p;
+      b.dataset.bhpage = p;
+      b.addEventListener("click", () => {
+        const before = cow.model.read(who, p);
+        const r = cow.model.write(who, p);
+        if (!r) { cow.last = "No child yet — fork first."; cowRender(); return; }
+        cow.last = (who === "child" ? "Child" : "Parent") + " writes page " + p + " (" + before + " → " + r.value + "): " +
+          (r.fault ? "page fault — the page was shared read-only, so the kernel copied it and the old frame dropped to one reference." :
+                     "no fault — the page was already private and writable.");
+        cowRender();
+      });
+      host.appendChild(b);
+    }
+  }
+  cowWriteBtns("bhC-childBtns", "child");
+  cowWriteBtns("bhC-parentBtns", "parent");
+  cowSec.querySelector("#bhC-fork").addEventListener("click", () => {
+    if (cow.model.fork()) cow.last = "fork() done: child page table points at the same six frames, both sides read-only, every reference count is 2, pages copied: 0.";
+    else cow.last = "Already forked — reset to fork again.";
+    cowRender();
+  });
+  cowSec.querySelector("#bhC-reset").addEventListener("click", () => {
+    cow.model = bhCowNew();
+    cow.last = "Reset: one parent process, six private pages, no child.";
+    cowRender();
+  });
+  function cowRender() {
+    const s = cow.model.snapshot();
+    cowSec.querySelector("#bhC-state").innerHTML = cow.last +
+      "<br>Pages copied so far: <b>" + s.copied + "</b> · write faults: <b>" + s.faults + "</b> · pages still shared: <b>" + s.shared +
+      "</b> · an eager-copy fork would have copied <b>6</b> pages before the child ran an instruction.";
+    let html = '<tr><th class="bcx-rowlab">Page</th><th>Parent frame</th><th>Parent value</th><th>Parent perm</th><th>Child frame</th><th>Child value</th><th>Child perm</th><th>Refcount (parent frame)</th></tr>';
+    s.rows.forEach(r => {
+      html += '<tr><td class="bcx-rowlab">page ' + r.page + "</td><td>F" + r.parentFrame + "</td><td>" + r.parentValue + "</td><td>" +
+        (r.parentWritable ? "read-write" : "read-only") + "</td><td>" + (r.childFrame === null ? "—" : "F" + r.childFrame) + "</td><td>" +
+        (r.childValue === null ? "—" : r.childValue) + "</td><td>" + (r.childWritable === null ? "—" : r.childWritable ? "read-write" : "read-only") +
+        "</td><td>" + r.ref + "</td></tr>";
+    });
+    cowSec.querySelector("#bhC-table").innerHTML = html;
+    cowLock();
+  }
+  function cowLock() {
+    const dis = !cow.answered;
+    ["bhC-fork", "bhC-reset"].forEach(id => { const el = cowSec.querySelector("#" + id); if (el) el.disabled = dis; });
+    cowSec.querySelectorAll("#bhC-childBtns button, #bhC-parentBtns button").forEach(b => { b.disabled = dis; });
+  }
+  sayBH(cowSec.querySelector("#bhC-verify"), BH_COW_V.pass,
+    "Load self-test — fork shares all 6 pages at refcount 2 with 0 copied; child write to page 2 faults, copies one page, parent value stays 30 while the child reads 31; second write does not fault; parent write to page 0 copies a second page and the child still reads the old 10.");
+  const bhCowQs = [
+    { q: "Predict first: the parent has 6 pages. fork() runs, then the child writes pages 2 and 4 and nothing else. How many pages has the kernel copied?", opts: ["6 — fork copies the address space", "2 — only the written pages, one fault each", "0 — copy-on-write means never copying"], a: 1,
+      why: "fork itself copies no pages: both tables point at the same frames, read-only, refcount 2. Each first write faults and copies exactly that page, so two written pages cost two copies. The other four stay shared until somebody writes them — or forever, if exec replaces the image first." },
+    { q: "Predict first: after fork, the child reads page 3 a thousand times and never writes it. Page faults from those reads:", opts: ["1000 — shared pages fault on every access", "1 — the first read makes it private", "0 — reads of a shared read-only page are legal and fault-free"], a: 2,
+      why: "Read-only sharing is safe for reads: both processes see the same bytes and neither can change them. Only a write needs a private copy, so only writes fault. That asymmetry is why sharing text and read-mostly data costs nothing." },
+    { q: "Predict first: the child writes page 2, faulting and copying it. The reference count of the original page-2 frame afterwards is:", opts: ["2 — the child still points at it", "1 — only the parent points at it now", "0 — the frame is freed"], a: 1,
+      why: "The copy gives the child a new private frame; the original keeps exactly one reference, the parent. Nothing is freed because the parent still maps it — and the parent value is untouched, which is the isolation fork promises." }
+  ];
+  let bhCowQi = 0;
+  function askBhCowQ() {
+    const Q = bhCowQs[bhCowQi % bhCowQs.length];
+    cowSec.querySelector("#bhC-q").textContent = Q.q;
+    optBtnsBH(cowSec.querySelector("#bhC-opts"), Q.opts, (i, btn) => {
+      sayBH(cowSec.querySelector("#bhC-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+      if (!cow.answered) { cow.answered = true; cowRender(); }
+      cowSec.querySelector("#bhC-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+    });
+  }
+  cowSec.querySelector("#bhC-newq").addEventListener("click", () => { bhCowQi++; askBhCowQ(); });
+  askBhCowQ(); cowRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBH(groupName, afterKey, spec) {
+    const list = $BH("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BH("menuPanel"); if (p) p.hidden = true; const mb = $BH("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBH("Computer Architecture", "riscv-superscalar", {
+    key: "tomasulo", label: "Out of order — Tomasulo and the reorder buffer",
+    hint: "Reservation stations execute around a 6-cycle load stall while retirement stays in order: 11 cycles with renaming, 12 without, 14 in order",
+    search: "tomasulo out of order execution reservation station reorder buffer rob register renaming common data bus cdb false dependency war waw raw dependency stall simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBH("tomasuloCard"); }
+  });
+  addMenuItemBH("Logic & Circuits", "flash-adc", {
+    key: "sigma-delta-adc", label: "Sigma-delta ADC — one bit, many times",
+    hint: "An integrator, comparator and 1-bit feedback DAC oversample the input; the density of ones is the reading, and the oversampling ratio trades speed for resolution",
+    search: "sigma delta adc modulator oversampling decimation integrator comparator feedback dac 1 bit density noise shaping conversion resolution audio sensor simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBH("sigmaDeltaCard"); }
+  });
+  addMenuItemBH("Operating Systems", "readers-writers", {
+    key: "cow-fork", label: "Copy-on-write fork — share first, copy on write",
+    hint: "fork shares six pages read-only at refcount 2 and copies nothing; the first write faults and copies just that page, counted against eager copying",
+    search: "copy on write cow fork page fault reference count refcount shared pages read only eager copy address space process memory operating system simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpBH("cowForkCard"); }
+  });
+  (function rebuildCountsBH() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBH = { total, counts };
+  })();
+  try {
+    window.__tomasuloCheck = BH_TOM_V;
+    window.__sigmaDeltaCheck = BH_SD_V;
+    window.__cowForkCheck = BH_COW_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBHSelfTest = {
+    tomasulo: { pass: BH_TOM_V.pass, oooCycles: BH_TOM_V.ooo.cycles, norenameCycles: BH_TOM_V.norename.cycles, inorderCycles: BH_TOM_V.inorder.cycles,
+      i3Exec: BH_TOM_V.ooo.rows[2].execStart, i2Exec: BH_TOM_V.ooo.rows[1].execStart, finalR6: BH_TOM_V.ooo.arch.r6 },
+    sigmaDelta: { pass: BH_SD_V.pass, converges: BH_SD_V.conv, errorShrinks: BH_SD_V.shrink, ones75at64: bhSdRun(0.75, 64).ones },
+    cowFork: { pass: BH_COW_V.pass, sharedAfterFork: BH_COW_V.afterFork.shared, copiedAfterFork: BH_COW_V.afterFork.copied,
+      copiedAfterWrites: BH_COW_V.afterAll.copied, faults: BH_COW_V.afterAll.faults },
+    counts: window.__countsBH,
+    pass: BH_TOM_V.pass && BH_SD_V.pass && BH_COW_V.pass &&
+      !!$BH("tomasuloCard") && !!$BH("sigmaDeltaCard") && !!$BH("cowForkCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="tomasulo"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="sigma-delta-adc"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="cow-fork"]')
+  };
+})();
+</script>
