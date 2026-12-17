@@ -44016,3 +44016,728 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BI — Viterbi decoder, flash FTL wear leveling, Diffie-Hellman ===== */
+.bix-wrap{overflow-x:auto}
+.bix-mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.bix-bit{min-width:34px}
+.bix-bit[aria-pressed="true"]{background:var(--amber-soft);border-color:var(--amber);font-weight:700}
+.bix-flip{color:var(--red);font-weight:700}
+.bix-surv{background:var(--amber-soft);font-weight:700}
+.bix-dead{color:var(--red);font-weight:700}
+.bix-flash{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}
+.bix-block{border:1.6px solid var(--line2);border-radius:8px;padding:8px;background:var(--panel);min-width:150px}
+.bix-block.bix-isdead{border-color:var(--red)}
+.bix-pages{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.bix-page{border:1px solid var(--line);border-radius:6px;padding:5px 6px;font-size:12.5px;text-align:center;background:var(--panel2);color:var(--ink)}
+.bix-page.bix-valid{border-color:var(--green)}
+.bix-page.bix-stale{color:var(--muted);text-decoration:line-through}
+.bix-page.bix-free{color:var(--muted);border-style:dashed}
+.bix-page.bix-gone{color:var(--red);border-color:var(--red)}
+.bix-bar{height:8px;border:1px solid var(--line2);border-radius:4px;overflow:hidden;margin-top:4px;background:var(--panel2)}
+.bix-bar>div{height:100%;background:var(--teal)}
+.bix-bar>div.bix-hot{background:var(--red)}
+.bix-num{width:150px;max-width:100%;box-sizing:border-box;padding:7px 9px;border:1.6px solid var(--line2);border-radius:8px;background:var(--panel2);color:var(--ink);font-family:ui-monospace,Menlo,Consolas,monospace}
+</style>
+
+<script>
+/* ================================================================
+   ROUND BI — three new labs (staged 2026-12-17, not published):
+   1) viterbi-lab — "Viterbi decoder — the survivor path wins"
+      (Logic & Circuits, card after crcCard, menu after crc-lab,
+      following Hamming and CRC). Rate-1/2, constraint-length-3
+      convolutional encoder (generators 111 and 101) over a
+      6-bit message plus a 00 tail. Flip any received bit, then
+      step the trellis: every state keeps only its survivor
+      branch, branch metrics are Hamming distances, path metrics
+      accumulate, and traceback from state 00 recovers the
+      message despite the error. The load self-test decodes all
+      64 messages clean and with every single-bit flip.
+   2) flash-ftl — "Flash wear leveling — the FTL remaps every
+      write" (Operating Systems, card after osFileCard, menu
+      after os-filealloc, following disk scheduling, file
+      allocation and RAID). Four blocks of four pages, eight
+      logical pages. Pages program once, blocks erase whole:
+      an overwrite writes a fresh page, marks the old one
+      stale, and garbage collection copies the still-valid
+      pages out before erasing a victim block. Wear leveling
+      allocates from the least-erased block; switch it off and
+      allocation always takes the earliest free page, so one
+      hot block is erased again and again until it reaches the
+      endurance limit and dies while the others sit fresh.
+   3) diffie-hellman — "Diffie-Hellman — a secret nobody sent"
+      (Logic & Circuits, card after the Viterbi card, menu
+      after viterbi-lab). Two private exponents, public values
+      g^a and g^b mod p computed by square-and-multiply with
+      every step shown, and the same shared secret from both
+      sides. The eavesdropper sees p, g and both public values
+      and brute-forces the exponent: instant at p = 23, capped
+      and hopeless at p = 2,147,483,647 with a large private
+      exponent. BigInt keeps the arithmetic exact.
+   Everything loads paused; every lab controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBI() {
+  const $BI = id => document.getElementById(id);
+  function jumpBI(id) { const el = id && $BI(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBI(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBI(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBI(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBI(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bival = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBI(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBI(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBI(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+
+  /* ================================================================
+     1) VITERBI — the model. State is the previous two input
+     bits (m1 m2). Input u emits (u^m1^m2, u^m2) — generators
+     111 and 101 — and moves to state (u m1). Decoding keeps,
+     per state, the survivor: the incoming branch with the
+     smallest path metric (previous metric + Hamming distance
+     between the received pair and the branch output).
+     ================================================================ */
+  function biVitTrans(state, u) {
+    const m1 = (state >> 1) & 1, m2 = state & 1;
+    return { out: [u ^ m1 ^ m2, u ^ m2], next: (u << 1) | m1 };
+  }
+  function biVitEncode(msg) {
+    let state = 0; const rows = [];
+    msg.concat([0, 0]).forEach((u, t) => {
+      const tr = biVitTrans(state, u);
+      rows.push({ t, u, from: state, out: tr.out, next: tr.next });
+      state = tr.next;
+    });
+    return rows;
+  }
+  function biVitDecode(received) {
+    /* received: array of [b1,b2] pairs. Returns per-step trellis
+       records plus the traceback result. */
+    let metrics = [0, Infinity, Infinity, Infinity];
+    const steps = [];
+    received.forEach((pair, t) => {
+      const branches = [], survivors = [null, null, null, null];
+      for (let s = 0; s < 4; s++) {
+        if (!isFinite(metrics[s])) continue;
+        [0, 1].forEach(u => {
+          const tr = biVitTrans(s, u);
+          const bm = (tr.out[0] ^ pair[0]) + (tr.out[1] ^ pair[1]);
+          const cand = metrics[s] + bm;
+          const br = { t, from: s, u, to: tr.next, expected: tr.out, bm, cand, survivor: false };
+          branches.push(br);
+          if (!survivors[tr.next] || cand < survivors[tr.next].cand) survivors[tr.next] = br;
+        });
+      }
+      survivors.forEach(br => { if (br) br.survivor = true; });
+      const nextMetrics = survivors.map(br => br ? br.cand : Infinity);
+      steps.push({ t, pair, branches, survivors, metricsBefore: metrics.slice(), metricsAfter: nextMetrics.slice() });
+      metrics = nextMetrics;
+    });
+    /* traceback from the best final state (00 when the tail flushed) */
+    let endState = 0;
+    metrics.forEach((m, s) => { if (m < metrics[endState]) endState = s; });
+    const bits = []; let cur = endState;
+    for (let t = steps.length - 1; t >= 0; t--) {
+      const br = steps[t].survivors[cur];
+      bits.unshift(br.u); cur = br.from;
+    }
+    return { steps, metrics, endState, bits, message: bits.slice(0, bits.length - 2) };
+  }
+  function biVitVerify() {
+    let clean = 0, flipped = 0, flipTotal = 0;
+    for (let n = 0; n < 64; n++) {
+      const msg = [5, 4, 3, 2, 1, 0].map(k => (n >> k) & 1);
+      const enc = biVitEncode(msg).map(r => r.out);
+      if (biVitDecode(enc).message.join("") === msg.join("")) clean++;
+      for (let pos = 0; pos < 16; pos++) {
+        const rx = enc.map(p => p.slice());
+        rx[pos >> 1][pos & 1] ^= 1; flipTotal++;
+        if (biVitDecode(rx).message.join("") === msg.join("")) flipped++;
+      }
+    }
+    const demoMsg = [1, 0, 1, 1, 0, 0];
+    const demoRx = biVitEncode(demoMsg).map(r => r.out);
+    demoRx[2][0] ^= 1;
+    const demo = biVitDecode(demoRx);
+    return { clean, flipped, flipTotal, demo,
+      pass: clean === 64 && flipped === flipTotal && demo.message.join("") === demoMsg.join("") && demo.endState === 0 };
+  }
+  const BI_VIT_V = biVitVerify();
+
+  /* CARD — viterbi-lab, after crcCard. */
+  const vit = { answered: false, msg: [1, 0, 1, 1, 0, 0], flips: {}, step: 0 };
+  const vitSec = document.createElement("section");
+  vitSec.className = "card stage-card"; vitSec.id = "viterbiCard"; vitSec.style.marginTop = "16px";
+  vitSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · convolutional codes</span>' +
+    "<h2>Viterbi decoder — the survivor path wins</h2>" +
+    '<p class="what">Hamming fixes an error inside one block; CRC only reports it. A <b>convolutional code</b> spreads every message bit across several transmitted pairs, and the <b>Viterbi decoder</b> chooses the most likely path through time. The encoder is a two-bit shift register: state <b>(m1 m2)</b> holds the previous two input bits, input <b>u</b> emits the pair <b>(u⊕m1⊕m2, u⊕m2)</b> — generators 111 and 101, rate 1/2 — and the register shifts. A 00 tail flushes the encoder back to state 00. Toggle the message, <b>flip a received bit</b> to simulate channel noise, then step the trellis: each state keeps only its <b>survivor</b> branch, the one with the smallest <b>path metric</b> (accumulated Hamming distance). Traceback from state 00 recovers the message despite the error.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Message bits (then a 00 tail):</span><span id="biV-msg" style="display:flex;gap:6px;flex-wrap:wrap"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Received pairs — click a bit to flip it:</span><span id="biV-rx" style="display:flex;gap:10px;flex-wrap:wrap"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="biV-step">Step the trellis</button>' +
+    '<button type="button" class="btn" id="biV-run">Run to traceback</button>' +
+    '<button type="button" class="btn" id="biV-reset">Reset decode</button></div>' +
+    '<div class="seq-state" id="biV-state" aria-live="polite"></div>' +
+    '<div class="bix-wrap"><table class="bcx-pipe" id="biV-table" aria-label="Trellis branches for the current step: from state, input, expected pair, branch metric, candidate path metric, survivor"></table></div>' +
+    '<div class="decimal-line" id="biV-result" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="biV-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="biV-q"></span><span id="biV-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="biV-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="biV-newq">New question</button>' +
+    '<button type="button" class="btn" data-bivlink="crc">Detect only — the CRC lab →</button>' +
+    '<button type="button" class="btn" data-bivlink="ham">Fix one block — Hamming(7,4) →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the decoder is dynamic programming on the trellis. Any path into a state that is not the survivor can be discarded forever, because every continuation from that state adds the same future cost to both — so four survivors summarise all 2<sup>t</sup> partial paths exactly. With free distance 5, this code corrects any single flipped bit and most double errors; the price is rate 1/2, two channel bits per message bit, plus decoder memory that grows with constraint length, not message length.</p>';
+  const crcElBI = $BI("crcCard");
+  if (crcElBI && crcElBI.parentNode) crcElBI.parentNode.insertBefore(vitSec, crcElBI.nextSibling);
+  else { const cv = $BI("circuitsView"); if (cv) cv.appendChild(vitSec); }
+  vitSec.querySelector("[data-bivlink='crc']").addEventListener("click", () => { if (!clickMenuKeyBI("crc-lab")) jumpBI("viterbiCard"); });
+  vitSec.querySelector("[data-bivlink='ham']").addEventListener("click", () => { if (!clickMenuKeyBI("hamming-ecc")) jumpBI("viterbiCard"); });
+  function vitReceived() {
+    return biVitEncode(vit.msg).map((r, t) => r.out.map((b, k) => vit.flips[t * 2 + k] ? b ^ 1 : b));
+  }
+  function vitRender() {
+    const enc = biVitEncode(vit.msg), rx = vitReceived(), dec = biVitDecode(rx);
+    const msgHost = vitSec.querySelector("#biV-msg"); msgHost.innerHTML = "";
+    vit.msg.forEach((b, i) => {
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn bix-bit bix-mono";
+      btn.textContent = b; btn.setAttribute("aria-pressed", b ? "true" : "false");
+      btn.setAttribute("aria-label", "Message bit " + i + ", currently " + b);
+      btn.disabled = !vit.answered;
+      btn.addEventListener("click", () => { vit.msg[i] ^= 1; vit.step = 0; vitRender(); });
+      msgHost.appendChild(btn);
+    });
+    const tail = document.createElement("span"); tail.className = "bix-mono"; tail.textContent = "+ 00 tail"; msgHost.appendChild(tail);
+    const rxHost = vitSec.querySelector("#biV-rx"); rxHost.innerHTML = "";
+    rx.forEach((pair, t) => {
+      const grp = document.createElement("span"); grp.style.display = "flex"; grp.style.gap = "3px"; grp.style.alignItems = "center";
+      pair.forEach((b, k) => {
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn bix-bit bix-mono" + (vit.flips[t * 2 + k] ? " bix-flip" : "");
+        btn.textContent = b; btn.disabled = !vit.answered;
+        btn.setAttribute("aria-label", "Received bit, pair " + t + " position " + k + ", currently " + b + (vit.flips[t * 2 + k] ? ", flipped from transmitted " + enc[t].out[k] : ""));
+        btn.addEventListener("click", () => { vit.flips[t * 2 + k] = !vit.flips[t * 2 + k]; vit.step = 0; vitRender(); });
+        grp.appendChild(btn);
+      });
+      rxHost.appendChild(grp);
+    });
+    const nFlips = Object.keys(vit.flips).filter(k => vit.flips[k]).length;
+    const st2 = s => (s >> 1) + "" + (s & 1);
+    let stateHtml = "Transmitted pairs: <span class='bix-mono'>" + enc.map(r => r.out.join("")).join(" ") + "</span> · received: <span class='bix-mono'>" +
+      rx.map(p => p.join("")).join(" ") + "</span> · flipped bits: <b>" + nFlips + "</b>.";
+    if (vit.step === 0) {
+      stateHtml += "<br>Loaded paused at the start of the trellis: only state 00 is reachable, path metric 0. Step to process the first received pair.";
+    } else {
+      const s = dec.steps[vit.step - 1];
+      stateHtml += "<br><b>Step " + vit.step + " of " + dec.steps.length + "</b>: received pair <span class='bix-mono'>" + s.pair.join("") +
+        "</span>. Path metrics after this step — " + s.metricsAfter.map((m, i) => "state " + st2(i) + ": <b>" + (isFinite(m) ? m : "∞") + "</b>").join(" · ") +
+        ". Highlighted branches are the survivors; every other branch into the same state is discarded for good.";
+    }
+    vitSec.querySelector("#biV-state").innerHTML = stateHtml;
+    let html = '<tr><th class="bcx-rowlab">Branch</th><th>Input u</th><th>Expected pair</th><th>Branch metric</th><th>Candidate path metric</th><th>Survivor?</th></tr>';
+    if (vit.step > 0) {
+      dec.steps[vit.step - 1].branches.forEach(br => {
+        html += '<tr' + (br.survivor ? ' class="bix-surv"' : "") + '><td class="bcx-rowlab">state ' + st2(br.from) + " → " + st2(br.to) + "</td><td>" + br.u +
+          '</td><td class="bix-mono">' + br.expected.join("") + "</td><td>" + br.bm + "</td><td>" + br.cand + "</td><td>" +
+          (br.survivor ? "survivor into " + st2(br.to) : "discarded") + "</td></tr>";
+      });
+    } else {
+      html += '<tr><td class="bcx-rowlab" colspan="6">No step taken yet — the branch table appears as you step.</td></tr>';
+    }
+    vitSec.querySelector("#biV-table").innerHTML = html;
+    const done = vit.step >= dec.steps.length;
+    const ok = dec.message.join("") === vit.msg.join("");
+    vitSec.querySelector("#biV-result").innerHTML = done
+      ? "Traceback from state " + st2(dec.endState) + " (path metric " + dec.metrics[dec.endState] + "): recovered message <b class='bix-mono'>" +
+        dec.message.join("") + "</b> against sent <b class='bix-mono'>" + vit.msg.join("") + "</b> — " +
+        (ok ? (nFlips ? "the error was corrected: the flipped bit made its branch look worse, but every competing path paid more elsewhere." : "exact, as it must be with no noise.")
+            : "not recovered: that many flips overwhelm a free-distance-5 code. Remove a flip and watch the survivor change.")
+      : "Traceback appears after the last pair (step " + dec.steps.length + "). The survivor into each state is all the decoder ever remembers.";
+    ["biV-step", "biV-run", "biV-reset"].forEach(id => { vitSec.querySelector("#" + id).disabled = !vit.answered; });
+  }
+  vitSec.querySelector("#biV-step").addEventListener("click", () => { if (vit.step < 8) vit.step++; vitRender(); });
+  vitSec.querySelector("#biV-run").addEventListener("click", () => { vit.step = 8; vitRender(); });
+  vitSec.querySelector("#biV-reset").addEventListener("click", () => { vit.step = 0; vitRender(); });
+  sayBI(vitSec.querySelector("#biV-verify"), BI_VIT_V.pass,
+    "Load self-test — all 64 messages decode exactly with no noise, and all " + BI_VIT_V.flipTotal +
+    " single-bit flips (64 messages × 16 transmitted bits) are corrected by traceback; the demo flip in pair 2 still recovers 101100 from state 00.");
+  askQuizBI(vitSec, "biV", [
+    { q: "Predict first: one received bit is flipped. At the step where it arrives, the true path branch metric is 1 instead of 0. The decoder still recovers the message because:", opts: ["It re-requests the pair", "Every competing path collects at least as much metric elsewhere, so the true path stays a survivor", "The tail bits repair the flip"], a: 1,
+      why: "Viterbi compares whole paths, not single pairs. The flip costs the true path 1, but any path that explains the flipped bit as data must disagree with neighbouring pairs, paying more in total. The survivor into each state is whichever history is cheapest overall." },
+    { q: "Predict first: after 100 received pairs, how many partial paths does the decoder still remember for this code?", opts: ["2^100 — all of them", "4 — one survivor per state", "100 — one per pair"], a: 1,
+      why: "Two register bits make four states, and only the survivor into each state can ever win, because all continuations from a state add identical future cost. That is the dynamic-programming insight: memory grows with constraint length, not message length." },
+    { q: "Predict first: why append the 00 tail before transmitting?", opts: ["To flush the encoder back to a known state, 00, so traceback starts from certainty", "To make the message length even", "The tail carries the checksum"], a: 0,
+      why: "Two zero inputs shift the last message bits through the register and return it to state 00. The decoder then knows exactly which state the true path ends in, instead of guessing among four final metrics." }
+  ], vit, vitRender);
+  vitRender();
+
+  /* ================================================================
+     2) FLASH FTL — the model. 4 blocks × 4 pages, 8 logical
+     pages. A page is free, valid (holds a logical page) or
+     stale (superseded). Overwrite programs a fresh page and
+     stales the old; the map is the FTL. When free pages run
+     low, garbage collection picks the block with the most
+     stale pages, copies its valid pages out, and erases it.
+     Wear leveling allocates from the least-erased block;
+     without it, allocation takes the earliest free page, so
+     the first block cycles until it hits endurance and dies.
+     ================================================================ */
+  const BI_FTL_BLOCKS = 4, BI_FTL_PAGES = 4, BI_FTL_LOGICAL = 8, BI_FTL_ENDURANCE = 6;
+  function biFtlNew(wearLeveling) {
+    const blocks = [];
+    for (let b = 0; b < BI_FTL_BLOCKS; b++) {
+      blocks.push({ erases: 0, dead: false, pages: Array.from({ length: BI_FTL_PAGES }, () => ({ state: "free", logical: null, version: 0 })) });
+    }
+    const map = Array(BI_FTL_LOGICAL).fill(null);       /* logical -> {b,p} */
+    const versions = Array(BI_FTL_LOGICAL).fill(0);
+    let writes = 0, gcRuns = 0, gcCopies = 0, lastEvent = "Fresh device: 16 free pages, every erase count 0.";
+    function freePages() {
+      const out = [];
+      blocks.forEach((blk, b) => { if (!blk.dead) blk.pages.forEach((pg, p) => { if (pg.state === "free") out.push({ b, p }); }); });
+      return out;
+    }
+    function allocate(excludeBlock) {
+      const free = freePages().filter(f => f.b !== excludeBlock);
+      if (!free.length) return null;
+      if (!wearLeveling) return free[0];
+      return free.slice().sort((x, y) => blocks[x.b].erases - blocks[y.b].erases || x.b - y.b || x.p - y.p)[0];
+    }
+    function reclaim(victim, reason) {
+      const stale = blocks[victim].pages.filter(pg => pg.state === "stale").length;
+      const valid = [];
+      blocks[victim].pages.forEach((pg, p) => { if (pg.state === "valid") valid.push({ p, logical: pg.logical, version: pg.version }); });
+      if (valid.length > freePages().filter(f => f.b !== victim).length) return false;
+      valid.forEach(v => {
+        const dst = allocate(victim);
+        blocks[dst.b].pages[dst.p] = { state: "valid", logical: v.logical, version: v.version };
+        map[v.logical] = dst; gcCopies++;
+      });
+      const blk = blocks[victim];
+      blk.erases++; gcRuns++;
+      blk.pages = Array.from({ length: BI_FTL_PAGES }, () => ({ state: "free", logical: null, version: 0 }));
+      if (blk.erases >= BI_FTL_ENDURANCE) {
+        blk.dead = true;
+        blk.pages = Array.from({ length: BI_FTL_PAGES }, () => ({ state: "dead", logical: null, version: 0 }));
+        lastEvent = reason + " erased block " + victim + " for the " + blk.erases + "th time — endurance reached, the block is dead and its 4 pages are gone for good.";
+      } else {
+        lastEvent = reason + ": block " + victim + " held " + stale + " stale and " + valid.length +
+          " valid page(s); the valid pages were copied out, then the whole block was erased (erase count now " + blk.erases + ").";
+      }
+      return true;
+    }
+    function garbageCollect() {
+      let victim = -1, bestStale = 0;
+      blocks.forEach((blk, b) => {
+        if (blk.dead) return;
+        const stale = blk.pages.filter(pg => pg.state === "stale").length;
+        if (stale > bestStale) { victim = b; bestStale = stale; }
+      });
+      if (victim < 0 || bestStale === 0) return false;
+      return reclaim(victim, "Garbage collection");
+    }
+    function staticLevel() {
+      /* Static wear leveling: cold data sitting in a fresh block
+         pins it out of the hot cycle, so when the erase spread
+         reaches 2, move that block valid pages onto worn blocks
+         and erase it back into service. */
+      if (!wearLeveling) return false;
+      const alive = blocks.map((blk, b) => b).filter(b => !blocks[b].dead);
+      const counts = alive.map(b => blocks[b].erases);
+      if (Math.max.apply(null, counts) - Math.min.apply(null, counts) < 2) return false;
+      const victim = alive.slice().sort((x, y) => blocks[x].erases - blocks[y].erases || x - y)[0];
+      const valid = blocks[victim].pages.filter(pg => pg.state === "valid").length;
+      if (valid === 0) return false;
+      return reclaim(victim, "Static wear leveling (cold data moved off the freshest block)");
+    }
+    function write(logical) {
+      let guard = 0;
+      while (freePages().length <= 2 && guard++ < 8) { if (!garbageCollect()) break; }
+      guard = 0;
+      while (staticLevel() && guard++ < 4) { /* level until the spread closes */ }
+      const dst = allocate(-1);
+      if (!dst) { lastEvent = "Write failed: no free page and no block can be reclaimed. The device is full or worn out."; return false; }
+      const old = map[logical];
+      versions[logical]++;
+      blocks[dst.b].pages[dst.p] = { state: "valid", logical, version: versions[logical] };
+      map[logical] = dst; writes++;
+      if (old) {
+        blocks[old.b].pages[old.p].state = "stale";
+        lastEvent = "Overwrite L" + logical + " (version " + versions[logical] + "): programmed at block " + dst.b + " page " + dst.p +
+          ", the FTL remapped L" + logical + " there, and the old copy at block " + old.b + " page " + old.p + " is now stale — it cannot be erased until its whole block is reclaimed.";
+      } else {
+        lastEvent = "Write L" + logical + ": programmed at block " + dst.b + " page " + dst.p + "; the FTL maps L" + logical + " to that physical page.";
+      }
+      return true;
+    }
+    function snapshot() {
+      return { blocks: blocks.map(blk => ({ erases: blk.erases, dead: blk.dead, pages: blk.pages.map(pg => ({ state: pg.state, logical: pg.logical, version: pg.version })) })),
+        map: map.map(m => m ? { b: m.b, p: m.p } : null), versions: versions.slice(),
+        writes, gcRuns, gcCopies, free: freePages().length,
+        stale: blocks.reduce((n, blk) => n + blk.pages.filter(pg => pg.state === "stale").length, 0),
+        deadBlocks: blocks.filter(blk => blk.dead).length, lastEvent };
+    }
+    return { write, garbageCollect, snapshot };
+  }
+  function biFtlRun(wearLeveling) {
+    const dev = biFtlNew(wearLeveling);
+    for (let l = 0; l < BI_FTL_LOGICAL; l++) dev.write(l);
+    for (let i = 0; i < 40; i++) dev.write(0);
+    return dev.snapshot();
+  }
+  function biFtlVerify() {
+    const off = biFtlRun(false), on = biFtlRun(true);
+    const offErases = off.blocks.map(b => b.erases), onErases = on.blocks.map(b => b.erases);
+    const spread = a => Math.max.apply(null, a) - Math.min.apply(null, a);
+    /* mapping integrity: every logical page points at a valid page holding it */
+    function intact(snap) {
+      return snap.map.every((m, l) => m && snap.blocks[m.b].pages[m.p].state === "valid" && snap.blocks[m.b].pages[m.p].logical === l);
+    }
+    return { off, on, offErases, onErases,
+      pass: intact(off) && intact(on) && off.deadBlocks >= 1 && spread(offErases) >= BI_FTL_ENDURANCE &&
+        on.deadBlocks === 0 && spread(onErases) <= 2 };
+  }
+  const BI_FTL_V = biFtlVerify();
+
+  /* CARD — flash-ftl, after osFileCard. */
+  const ftl = { answered: false, wl: true, dev: biFtlNew(true) };
+  const ftlSec = document.createElement("section");
+  ftlSec.className = "card stage-card"; ftlSec.id = "flashFtlCard"; ftlSec.style.marginTop = "16px";
+  ftlSec.innerHTML =
+    '<span class="stage-tag">Operating Systems · flash translation layer</span>' +
+    "<h2>Flash wear leveling — the FTL remaps every write</h2>" +
+    '<p class="what">An SSD is not fast storage; it is a computer running a mapping algorithm. Flash <b>programs a page once</b> and <b>erases only a whole block</b>, and each block survives a limited number of erases — here ' + BI_FTL_ENDURANCE + ', so you can watch one die. This device has 4 blocks of 4 pages behind 8 logical pages. An <b>overwrite</b> cannot touch the old page: the <b>flash translation layer (FTL)</b> programs a fresh page, remaps the logical address, and marks the old copy <b>stale</b>. When free pages run low, <b>garbage collection</b> copies the still-valid pages out of the stalest block and erases it. With <b>wear leveling on</b>, allocation prefers the least-erased block, and <b>static wear leveling</b> moves cold data off a fresh block when the erase spread reaches 2, so no block is pinned out of the cycle: erase counts stay level. Switch it <b>off</b> (the device resets for a fair comparison), hammer L0, and watch one block cycle to death while the others sit fresh.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Wear leveling:</span><span class="seg" role="group" aria-label="Wear leveling" id="biF-wlSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Write / overwrite logical page:</span><span id="biF-writeBtns" style="display:flex;gap:6px;flex-wrap:wrap"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn" id="biF-all">Write all L0–L7</button>' +
+    '<button type="button" class="btn primary" id="biF-hammer">Overwrite L0 ×10</button>' +
+    '<button type="button" class="btn" id="biF-gc">Run garbage collection</button>' +
+    '<button type="button" class="btn" id="biF-reset">Reset device</button></div>' +
+    '<div class="seq-state" id="biF-state" aria-live="polite"></div>' +
+    '<div class="bix-flash" id="biF-grid" aria-label="Flash blocks, pages, states and erase counts"></div>' +
+    '<div class="decimal-line" id="biF-map" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="biF-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="biF-q"></span><span id="biF-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="biF-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="biF-newq">New question</button>' +
+    '<button type="button" class="btn" data-biflink="alloc">Where files live — file allocation →</button>' +
+    '<button type="button" class="btn" data-biflink="disk">Spinning rust — disk scheduling →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the FTL turns an erase-block device into a rewritable logical address space, at the cost of write amplification — every garbage-collection copy is a program the host never asked for, so physical writes exceed host writes, worse as the device fills and stale pages scatter. Wear leveling bounds the erase-count spread so the device dies all at once at its rated endurance instead of one hot block at a time; real controllers add over-provisioning, TRIM, and read-disturb and retention management on top of exactly this loop.</p>';
+  const osFileElBI = $BI("osFileCard");
+  if (osFileElBI && osFileElBI.parentNode) osFileElBI.parentNode.insertBefore(ftlSec, osFileElBI.nextSibling);
+  else { const oh = $BI("sys-disk"); if (oh && oh.parentNode) oh.parentNode.appendChild(ftlSec); }
+  ftlSec.querySelector("[data-biflink='alloc']").addEventListener("click", () => { if (!clickMenuKeyBI("os-filealloc")) jumpBI("flashFtlCard"); });
+  ftlSec.querySelector("[data-biflink='disk']").addEventListener("click", () => { if (!clickMenuKeyBI("sys-disk")) jumpBI("flashFtlCard"); });
+  segBI(ftlSec.querySelector("#biF-wlSeg"), [
+    { v: "on", label: "On — least-erased block first" },
+    { v: "off", label: "Off — earliest free page" }
+  ], "on", v => { ftl.wl = v === "on"; ftl.dev = biFtlNew(ftl.wl); ftlRender(); });
+  const ftlWriteHost = ftlSec.querySelector("#biF-writeBtns");
+  for (let l = 0; l < BI_FTL_LOGICAL; l++) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = "L" + l; b.dataset.bil = l;
+    b.addEventListener("click", () => { ftl.dev.write(l); ftlRender(); });
+    ftlWriteHost.appendChild(b);
+  }
+  ftlSec.querySelector("#biF-all").addEventListener("click", () => { for (let l = 0; l < BI_FTL_LOGICAL; l++) ftl.dev.write(l); ftlRender(); });
+  ftlSec.querySelector("#biF-hammer").addEventListener("click", () => { for (let i = 0; i < 10; i++) ftl.dev.write(0); ftlRender(); });
+  ftlSec.querySelector("#biF-gc").addEventListener("click", () => { if (!ftl.dev.garbageCollect()) { /* state line explains via snapshot */ } ftlRender(); });
+  ftlSec.querySelector("#biF-reset").addEventListener("click", () => { ftl.dev = biFtlNew(ftl.wl); ftlRender(); });
+  function ftlRender() {
+    const s = ftl.dev.snapshot();
+    ftlSec.querySelector("#biF-state").innerHTML = s.lastEvent +
+      "<br>Host writes: <b>" + s.writes + "</b> · garbage collections: <b>" + s.gcRuns + "</b> · pages copied by GC (write amplification): <b>" + s.gcCopies +
+      "</b> · free pages: <b>" + s.free + "</b> · stale pages: <b>" + s.stale + "</b> · dead blocks: <b>" + s.deadBlocks + "</b> · wear leveling <b>" + (ftl.wl ? "on" : "off") + "</b>.";
+    let html = "";
+    s.blocks.forEach((blk, b) => {
+      html += '<div class="bix-block' + (blk.dead ? " bix-isdead" : "") + '"><b>Block ' + b + "</b>" +
+        (blk.dead ? ' <span class="bix-dead">DEAD</span>' : "") +
+        "<br>erases: <b>" + blk.erases + " / " + BI_FTL_ENDURANCE + '</b><div class="bix-bar"><div class="' + (blk.erases >= BI_FTL_ENDURANCE - 1 ? "bix-hot" : "") +
+        '" style="width:' + Math.min(100, blk.erases / BI_FTL_ENDURANCE * 100) + '%"></div></div><div class="bix-pages">';
+      blk.pages.forEach((pg, p) => {
+        const cls = pg.state === "valid" ? "bix-valid" : pg.state === "stale" ? "bix-stale" : pg.state === "dead" ? "bix-gone" : "bix-free";
+        const lab = pg.state === "valid" ? "L" + pg.logical + " v" + pg.version : pg.state === "stale" ? "L" + pg.logical + " v" + pg.version + " stale" : pg.state;
+        html += '<div class="bix-page ' + cls + '">p' + p + ": " + lab + "</div>";
+      });
+      html += "</div></div>";
+    });
+    ftlSec.querySelector("#biF-grid").innerHTML = html;
+    ftlSec.querySelector("#biF-map").innerHTML = "FTL map (logical → physical): " +
+      s.map.map((m, l) => "L" + l + " → " + (m ? "block " + m.b + " page " + m.p : "unwritten")).join(" · ") + ".";
+    const dis = !ftl.answered;
+    ftlSec.querySelectorAll("#biF-writeBtns button, #biF-wlSeg button").forEach(b => { b.disabled = dis; });
+    ["biF-all", "biF-hammer", "biF-gc", "biF-reset"].forEach(id => { ftlSec.querySelector("#" + id).disabled = dis; });
+  }
+  sayBI(ftlSec.querySelector("#biF-verify"), BI_FTL_V.pass,
+    "Load self-test — write L0–L7 then overwrite L0 forty times: with wear leveling off, erase counts end at [" + BI_FTL_V.offErases.join(", ") +
+    "] and a block dies at endurance " + BI_FTL_ENDURANCE + "; with it on, counts end at [" + BI_FTL_V.onErases.join(", ") +
+    "], nothing dies, and every logical page still maps to a valid physical page in both runs.");
+  askQuizBI(ftlSec, "biF", [
+    { q: "Predict first: L0 is overwritten. What happens to the page that held the old L0?", opts: ["It is erased immediately", "It is marked stale and stays until its whole block is garbage-collected and erased", "It is overwritten in place"], a: 1,
+      why: "Flash erases a block at a time, never a page. The new version is programmed elsewhere, the FTL remaps L0, and the old page becomes stale garbage that only a block erase can reclaim — which is why garbage collection exists." },
+    { q: "Predict first: wear leveling off, L0 overwritten again and again. Which block reaches endurance first?", opts: ["All four together", "The last block, because writes append", "The first block with free pages: allocation always takes the earliest free page, so that block is erased and reused in a tight cycle"], a: 2,
+      why: "Earliest-free allocation keeps returning to the same block as soon as GC erases it, so its erase count climbs alone while cold data pins the fresh blocks out of the cycle. Wear leveling breaks it twice over: allocate from the least-erased block, and relocate cold data off fresh blocks so they rejoin the cycle." },
+    { q: "Predict first: garbage collection erases a block holding 3 stale pages and 1 valid page. Before the erase, the controller must:", opts: ["Copy the valid page to a free page elsewhere and update the FTL map", "Ask the host to rewrite it", "Nothing: valid pages survive an erase"], a: 0,
+      why: "Erase destroys the whole block, valid pages included. GC first copies each still-valid page out and remaps it — that copy is write amplification, physical work the host never requested." }
+  ], ftl, ftlRender);
+  ftlRender();
+
+  /* ================================================================
+     3) DIFFIE-HELLMAN — the model. Public parameters p (prime)
+     and g. Alice picks private a, publishes A = g^a mod p; Bob
+     publishes B = g^b mod p; both compute s = B^a = A^b =
+     g^(ab) mod p. Square-and-multiply does it in O(log exponent)
+     multiplications; the eavesdropper, who sees only p, g, A, B,
+     must search the exponent — feasible at p = 23, hopeless at
+     p = 2,147,483,647 with a large private exponent. BigInt
+     keeps every product exact.
+     ================================================================ */
+  function biDhPowmod(base, exp, mod) {
+    let result = 1n, b = BigInt(base) % BigInt(mod), e = BigInt(exp), m = BigInt(mod);
+    while (e > 0n) { if (e & 1n) result = result * b % m; b = b * b % m; e >>= 1n; }
+    return result;
+  }
+  function biDhSquareMultiply(g, exp, p) {
+    /* left-to-right: square every step, multiply by g when the bit is 1 */
+    const bits = BigInt(exp).toString(2), m = BigInt(p), gg = BigInt(g);
+    let result = 1n; const rows = [];
+    for (let i = 0; i < bits.length; i++) {
+      const before = result;
+      result = result * result % m;
+      const squared = result;
+      if (bits[i] === "1") result = result * gg % m;
+      rows.push({ bit: bits[i], before, squared, after: result, multiplied: bits[i] === "1" });
+    }
+    return { bits, rows, value: result };
+  }
+  function biDhBruteForce(g, target, p, cap) {
+    const m = BigInt(p), gg = BigInt(g), t = BigInt(target);
+    let cur = 1n;
+    for (let x = 1; x <= cap; x++) {
+      cur = cur * gg % m;
+      if (cur === t) return { found: true, x, trials: x };
+    }
+    return { found: false, x: null, trials: cap };
+  }
+  const BI_DH_PRESETS = {
+    "23": { p: 23, a: 6, b: 15, label: "p = 23 (toy)" },
+    "1009": { p: 1009, a: 123, b: 456, label: "p = 1,009 (small)" },
+    "2147483647": { p: 2147483647, a: 123456789, b: 987654321, label: "p = 2,147,483,647 (2^31 − 1)" }
+  };
+  function biDhVerify() {
+    const g = 5;
+    const cases = Object.keys(BI_DH_PRESETS).map(k => {
+      const pr = BI_DH_PRESETS[k];
+      const A = biDhPowmod(g, pr.a, pr.p), B = biDhPowmod(g, pr.b, pr.p);
+      const s1 = biDhPowmod(B, pr.a, pr.p), s2 = biDhPowmod(A, pr.b, pr.p);
+      const sm = biDhSquareMultiply(g, pr.a, pr.p);
+      return { p: pr.p, A, B, s1, s2, smOk: sm.value === A, agree: s1 === s2 };
+    });
+    const toy = cases[0];
+    const bruteToy = biDhBruteForce(g, toy.A, 23, 1000);
+    const big = cases[2];
+    const bruteBig = biDhBruteForce(g, big.A, big.p, 200000);
+    return { cases, bruteToy, bruteBig,
+      pass: cases.every(c => c.agree && c.smOk) && toy.A === 8n && toy.B === 19n && toy.s1 === 2n &&
+        bruteToy.found && bruteToy.x === 6 && !bruteBig.found && bruteBig.trials === 200000 };
+  }
+  const BI_DH_V = biDhVerify();
+
+  /* CARD — diffie-hellman, after viterbiCard. */
+  const dh = { answered: false, p: 23, g: 5, a: 6, b: 15, stage: 0, brute: null };
+  const dhSec = document.createElement("section");
+  dhSec.className = "card stage-card"; dhSec.id = "diffieHellmanCard"; dhSec.style.marginTop = "16px";
+  dhSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · key exchange</span>' +
+    "<h2>Diffie-Hellman — a secret nobody sent</h2>" +
+    '<p class="what">Alice and Bob agree in public on a prime <b>p</b> and a generator <b>g = 5</b>. Each picks a <b>private exponent</b> — Alice <b>a</b>, Bob <b>b</b> — and publishes only <b>A = g<sup>a</sup> mod p</b> and <b>B = g<sup>b</sup> mod p</b>, computed by <b>square-and-multiply</b> with every step shown below. Alice computes <b>B<sup>a</sup> mod p</b>, Bob computes <b>A<sup>b</sup> mod p</b>, and both equal <b>g<sup>ab</sup> mod p</b>: the same shared secret, which was never transmitted. The eavesdropper sees p, g, A and B and can only search for the exponent. At <b>p = 23</b> that search succeeds instantly; grow p and choose large private exponents, and the capped search below gives up having covered a negligible fraction of the space. Real deployments use primes of 2,048 bits or more, where the search space dwarfs any machine.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Prime p:</span><span class="seg" role="group" aria-label="Prime p" id="biD-pSeg"></span></div>' +
+    '<div class="lab-row"><label style="font-size:13px">Alice private a <input class="bix-num" id="biD-a" type="number" min="2" step="1"></label>' +
+    '<label style="font-size:13px">Bob private b <input class="bix-num" id="biD-b" type="number" min="2" step="1"></label></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="biD-step">Step the exchange</button>' +
+    '<button type="button" class="btn" id="biD-brute">Eavesdropper: brute-force a</button>' +
+    '<button type="button" class="btn" id="biD-reset">Reset exchange</button></div>' +
+    '<div class="seq-state" id="biD-state" aria-live="polite"></div>' +
+    '<div class="bix-wrap"><table class="bcx-pipe" id="biD-table" aria-label="Square-and-multiply steps for the public values"></table></div>' +
+    '<div class="decimal-line" id="biD-eve" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="biD-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="biD-q"></span><span id="biD-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="biD-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="biD-newq">New question</button>' +
+    '<button type="button" class="btn" data-bidlink="vit">Codes that correct — the Viterbi lab →</button>' +
+    '<button type="button" class="btn" data-bidlink="crc">Codes that detect — the CRC lab →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: security rests on the discrete logarithm problem — given g, p and g<sup>a</sup> mod p, recovering a is believed infeasible for large, well-chosen groups, while square-and-multiply computes the forward direction in O(log a) multiplications. That asymmetry is the whole trick. Plain Diffie-Hellman authenticates nobody, so a man in the middle can run two exchanges at once; real protocols sign the public values or bind them into a handshake transcript.</p>';
+  if (vitSec.parentNode) vitSec.parentNode.insertBefore(dhSec, vitSec.nextSibling);
+  else { const cv = $BI("circuitsView"); if (cv) cv.appendChild(dhSec); }
+  dhSec.querySelector("[data-bidlink='vit']").addEventListener("click", () => { if (!clickMenuKeyBI("viterbi-lab")) jumpBI("diffieHellmanCard"); });
+  dhSec.querySelector("[data-bidlink='crc']").addEventListener("click", () => { if (!clickMenuKeyBI("crc-lab")) jumpBI("diffieHellmanCard"); });
+  segBI(dhSec.querySelector("#biD-pSeg"), Object.keys(BI_DH_PRESETS).map(k => ({ v: k, label: BI_DH_PRESETS[k].label })), "23", v => {
+    const pr = BI_DH_PRESETS[v];
+    dh.p = pr.p; dh.a = pr.a; dh.b = pr.b; dh.stage = 0; dh.brute = null; dhRender();
+  });
+  function dhReadInputs() {
+    const av = parseInt(dhSec.querySelector("#biD-a").value, 10);
+    const bv = parseInt(dhSec.querySelector("#biD-b").value, 10);
+    if (isFinite(av) && av >= 2) dh.a = av;
+    if (isFinite(bv) && bv >= 2) dh.b = bv;
+  }
+  ["biD-a", "biD-b"].forEach(id => dhSec.querySelector("#" + id).addEventListener("change", () => { dhReadInputs(); dh.stage = 0; dh.brute = null; dhRender(); }));
+  dhSec.querySelector("#biD-step").addEventListener("click", () => { dhReadInputs(); if (dh.stage < 3) dh.stage++; dhRender(); });
+  dhSec.querySelector("#biD-reset").addEventListener("click", () => { dh.stage = 0; dh.brute = null; dhRender(); });
+  dhSec.querySelector("#biD-brute").addEventListener("click", () => {
+    dhReadInputs();
+    const A = biDhPowmod(dh.g, dh.a, dh.p);
+    dh.brute = biDhBruteForce(dh.g, A, dh.p, 200000);
+    if (dh.stage < 1) dh.stage = 1;
+    dhRender();
+  });
+  function dhRender() {
+    dhSec.querySelector("#biD-a").value = dh.a;
+    dhSec.querySelector("#biD-b").value = dh.b;
+    const A = biDhPowmod(dh.g, dh.a, dh.p), B = biDhPowmod(dh.g, dh.b, dh.p);
+    const sA = biDhPowmod(B, dh.a, dh.p), sB = biDhPowmod(A, dh.b, dh.p);
+    let html = "Public parameters: <b>p = " + dh.p.toLocaleString("en-US") + "</b>, <b>g = " + dh.g + "</b> (everyone, including the eavesdropper, knows these).";
+    if (dh.stage === 0) html += "<br>Loaded paused: private exponents chosen, nothing published yet. Step the exchange.";
+    if (dh.stage >= 1) html += "<br>Alice publishes <b>A = " + dh.g + "<sup>" + dh.a + "</sup> mod " + dh.p.toLocaleString("en-US") + " = " + A.toString() + "</b>. Her private a = " + dh.a + " never leaves her machine.";
+    if (dh.stage >= 2) html += "<br>Bob publishes <b>B = " + dh.g + "<sup>" + dh.b + "</sup> mod " + dh.p.toLocaleString("en-US") + " = " + B.toString() + "</b>. His private b = " + dh.b + " never leaves his.";
+    if (dh.stage >= 3) html += "<br>Alice computes B<sup>a</sup> mod p = <b>" + sA.toString() + "</b>; Bob computes A<sup>b</sup> mod p = <b>" + sB.toString() +
+      "</b>. Same secret, <b>s = " + sA.toString() + "</b> — and s itself was never sent. Only A and B crossed the wire.";
+    dhSec.querySelector("#biD-state").innerHTML = html;
+    let table = '<tr><th class="bcx-rowlab">Square-and-multiply</th><th>Exponent bits</th><th>Steps</th><th>Result</th></tr>';
+    if (dh.stage >= 1) {
+      const smA = biDhSquareMultiply(dh.g, dh.a, dh.p);
+      table += '<tr><td class="bcx-rowlab">A = g^a mod p</td><td class="bix-mono">' + smA.bits + "</td><td>" +
+        smA.rows.map(r => "square → " + r.squared.toString() + (r.multiplied ? ", ×g → " + r.after.toString() : "")).join("; ") +
+        "</td><td><b>" + A.toString() + "</b></td></tr>";
+    }
+    if (dh.stage >= 2) {
+      const smB = biDhSquareMultiply(dh.g, dh.b, dh.p);
+      table += '<tr><td class="bcx-rowlab">B = g^b mod p</td><td class="bix-mono">' + smB.bits + "</td><td>" +
+        smB.rows.map(r => "square → " + r.squared.toString() + (r.multiplied ? ", ×g → " + r.after.toString() : "")).join("; ") +
+        "</td><td><b>" + B.toString() + "</b></td></tr>";
+    }
+    if (dh.stage === 0) table += '<tr><td class="bcx-rowlab" colspan="4">The square-and-multiply steps appear as each public value is computed.</td></tr>';
+    dhSec.querySelector("#biD-table").innerHTML = table;
+    const space = dh.p - 1;
+    dhSec.querySelector("#biD-eve").innerHTML = dh.brute
+      ? (dh.brute.found
+        ? "Eavesdropper view: she knows p, g, A" + (dh.stage >= 2 ? " and B" : "") + ". Trying x = 1, 2, 3, … she found g<sup>" + dh.brute.x +
+          "</sup> mod p = A after <b>" + dh.brute.trials.toLocaleString("en-US") + " trial(s)</b> — Alice private exponent recovered, secret computable. At this size the exchange is a demonstration, not security. Grow p and pick a large a."
+        : "Eavesdropper view: she knows p, g, A" + (dh.stage >= 2 ? " and B" : "") + ". She tried <b>" + dh.brute.trials.toLocaleString("en-US") +
+          "</b> exponents without a match and the search was capped — that is " + (dh.brute.trials / space * 100).toExponential(2) +
+          "% of the " + space.toLocaleString("en-US") + " candidates at this p, and a real 2,048-bit prime has about 10<sup>617</sup> candidates. The forward direction took square-and-multiply a few dozen multiplications; the reverse is the discrete logarithm problem.")
+      : "Eavesdropper view: she will see p, g, A and B — never a, b or s. Run her brute-force search: at p = 23 it succeeds at once; at the largest p here, with a large private exponent, the capped search covers a negligible fraction of " +
+        space.toLocaleString("en-US") + " candidates. Note the search tries small exponents first, so a small private a is weak at any p.";
+    const dis = !dh.answered;
+    dhSec.querySelectorAll("#biD-pSeg button").forEach(b => { b.disabled = dis; });
+    ["biD-a", "biD-b", "biD-step", "biD-brute", "biD-reset"].forEach(id => { dhSec.querySelector("#" + id).disabled = dis; });
+  }
+  sayBI(dhSec.querySelector("#biD-verify"), BI_DH_V.pass,
+    "Load self-test — at p = 23, g = 5, a = 6, b = 15: A = 8, B = 19, and both sides derive s = 2; square-and-multiply matches direct modular exponentiation at all three primes; brute force recovers a = 6 in 6 trials at p = 23 and fails after the 200,000-trial cap at p = 2,147,483,647.");
+  askQuizBI(dhSec, "biD", [
+    { q: "Predict first: the eavesdropper records p, g, A and B. Which of these can she compute directly?", opts: ["s = A × B mod p", "Nothing that gives s without solving a discrete logarithm", "s = g^(A+B) mod p"], a: 1,
+      why: "A and B hide a and b inside exponents. Combining them with ordinary arithmetic gives values like g^(a+b), not g^(ab). Getting s requires recovering an exponent — the discrete logarithm problem — or breaking the group some other way." },
+    { q: "Predict first: Alice exponent a has 2,048 bits. Square-and-multiply computes g^a mod p in about how many modular multiplications?", opts: ["About 2^2048", "About 2,048 squares plus one multiply per set bit — a few thousand", "Exactly a multiplications"], a: 1,
+      why: "Each exponent bit costs one squaring and at most one multiplication, so the work grows with the number of bits, not the size of the exponent. That polynomial forward direction against an exponential-looking reverse is the asymmetry the protocol spends." },
+    { q: "Predict first: p is huge, but Alice lazily picks a = 3. The eavesdropper brute force:", opts: ["Still fails: p is what protects her", "Finds a on the third trial, whatever p is", "Needs B before it can start"], a: 1,
+      why: "The search tries x = 1, 2, 3, … and matches A at x = 3 immediately. Both ingredients matter: a large group and a large, unpredictable private exponent. Security lives in the exponent space actually used." }
+  ], dh, dhRender);
+  dhRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBI(groupName, afterKey, spec) {
+    const list = $BI("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BI("menuPanel"); if (p) p.hidden = true; const mb = $BI("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBI("Logic & Circuits", "crc-lab", {
+    key: "viterbi-lab", label: "Viterbi decoder — the survivor path wins",
+    hint: "Rate-1/2 convolutional encoder, flip a received bit, step the trellis: branch metrics, path metrics, one survivor per state, traceback recovers the message",
+    search: "viterbi convolutional code decoder trellis survivor path branch metric path metric hamming distance error correction shift register constraint length traceback soft decision channel noise simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBI("viterbiCard"); }
+  });
+  addMenuItemBI("Logic & Circuits", "viterbi-lab", {
+    key: "diffie-hellman", label: "Diffie-Hellman — a secret nobody sent",
+    hint: "Private exponents, public values by square-and-multiply, the same shared secret both sides; shrink the prime and the eavesdropper brute-forces it, grow it and she cannot",
+    search: "diffie hellman key exchange modular exponentiation square and multiply discrete logarithm eavesdropper brute force shared secret public key cryptography prime generator simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBI("diffieHellmanCard"); }
+  });
+  addMenuItemBI("Operating Systems", "os-filealloc", {
+    key: "flash-ftl", label: "Flash wear leveling — the FTL remaps every write",
+    hint: "Pages program once, blocks erase whole: overwrite remaps logical to physical, garbage collection reclaims stale pages, erase counts spread — or one hot block dies early",
+    search: "flash ssd ftl flash translation layer wear leveling garbage collection erase block page stale logical physical mapping write amplification endurance trim storage operating system simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpBI("flashFtlCard"); }
+  });
+  (function rebuildCountsBI() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBI = { total, counts };
+  })();
+  try {
+    window.__viterbiCheck = BI_VIT_V;
+    window.__flashFtlCheck = BI_FTL_V;
+    window.__diffieHellmanCheck = BI_DH_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBISelfTest = {
+    viterbi: { pass: BI_VIT_V.pass, clean: BI_VIT_V.clean, flippedCorrected: BI_VIT_V.flipped, flipTotal: BI_VIT_V.flipTotal },
+    flashFtl: { pass: BI_FTL_V.pass, erasesOff: BI_FTL_V.offErases, erasesOn: BI_FTL_V.onErases, deadOff: BI_FTL_V.off.deadBlocks, deadOn: BI_FTL_V.on.deadBlocks },
+    diffieHellman: { pass: BI_DH_V.pass, toyA: BI_DH_V.cases[0].A.toString(), toyB: BI_DH_V.cases[0].B.toString(), toySecret: BI_DH_V.cases[0].s1.toString(),
+      bruteToyTrials: BI_DH_V.bruteToy.trials, bruteBigFound: BI_DH_V.bruteBig.found },
+    counts: window.__countsBI,
+    pass: BI_VIT_V.pass && BI_FTL_V.pass && BI_DH_V.pass &&
+      !!$BI("viterbiCard") && !!$BI("flashFtlCard") && !!$BI("diffieHellmanCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="viterbi-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="flash-ftl"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="diffie-hellman"]')
+  };
+})();
+</script>
