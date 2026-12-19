@@ -44741,3 +44741,781 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BJ — systolic array, Arbiter PUF, mark-and-sweep GC ===== */
+.bj-wrap{overflow-x:auto}
+.bj-mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.bj-bit{min-width:38px}
+.bj-bit[aria-pressed="true"]{background:var(--amber-soft);border-color:var(--amber);font-weight:700}
+.bj-grid{display:grid;grid-template-columns:repeat(3,minmax(104px,1fr));gap:8px;margin:10px 0;max-width:560px}
+.bj-pe{border:1.6px solid var(--line2);border-radius:8px;padding:8px;background:var(--panel);text-align:center;color:var(--ink)}
+.bj-pe.bj-active{border-color:var(--amber);background:var(--amber-soft);font-weight:700}
+.bj-pe.bj-done{border-color:var(--green)}
+.bj-pe .bj-acc{font-size:20px;font-weight:700}
+.bj-heap{display:flex;height:54px;border:1.6px solid var(--line2);border-radius:8px;overflow:hidden;margin:10px 0;background:var(--panel2)}
+.bj-obj{display:flex;flex-direction:column;align-items:center;justify-content:center;border-right:1px solid var(--line);font-size:13px;min-width:0;overflow:hidden;color:var(--ink);background:var(--panel)}
+.bj-obj.bj-marked{background:var(--amber-soft);font-weight:700}
+.bj-obj.bj-live{border-bottom:4px solid var(--green)}
+.bj-obj.bj-garbage{color:var(--red);text-decoration:line-through}
+.bj-obj.bj-free{color:var(--muted);border-style:dashed;background:var(--panel2)}
+.bj-obj.bj-new{border-bottom:4px solid var(--teal);font-weight:700}
+.bj-bar{height:10px;border:1px solid var(--line2);border-radius:5px;overflow:hidden;margin:4px 0;background:var(--panel2);max-width:560px}
+.bj-bar>div{height:100%;background:var(--teal)}
+.bj-bar>div.bj-hot{background:var(--red)}
+.bj-hot-t{color:var(--red);font-weight:700}
+.bj-ok-t{color:var(--green);font-weight:700}
+</style>
+
+<script>
+/* ================================================================
+   ROUND BJ — three new labs (staged 2026-12-19, not published):
+   1) systolic-array — "Systolic array — data flows, sums stay"
+      (Computer Architecture, card after tomasuloCard, menu after
+      tomasulo). A 3x3 grid of multiply-accumulate cells computes
+      C = A x B output-stationary: row i of A enters from the left
+      staggered by i cycles, column j of B enters from the top
+      staggered by j, so A[i][k] and B[k][j] meet in cell (i,j)
+      at cycle i+j+k and each partial sum stays in its cell.
+      27 MACs in 7 cycles against 27 for one serial MAC; each
+      fetched operand is reused by 3 cells as it is forwarded.
+   2) arbiter-puf — "Arbiter PUF — identity from silicon
+      variation" (Logic & Circuits, card after diffieHellmanCard,
+      menu after diffie-hellman). Eight mux stages set by a
+      challenge race two nominally identical paths; per-chip
+      manufacturing variation (a seeded delay-difference vector)
+      decides the winner. Enrol 32 challenges on 4 virtual chips:
+      uniqueness across chips near one half, reliability of one
+      chip falling as temperature noise flips its weakest bits.
+   3) mark-sweep-gc — "Mark-and-sweep — cycles cannot hide"
+      (Operating Systems, card after os-memalloc, menu after
+      sys-memalloc). Roots mark the reachable heap graph, an
+      unreachable cycle that defeats reference counting is swept
+      to the free list, a 12-unit allocation then fails in four
+      8-unit holes despite 32 free units, and compaction moves
+      the live objects and fixes every root and field pointer.
+   Everything loads paused; every lab controls stay locked
+   until its prediction is answered.
+   ================================================================ */
+(function roundBJ() {
+  const $BJ = id => document.getElementById(id);
+  function jumpBJ(id) { const el = id && $BJ(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBJ(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBJ(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBJ(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBJ(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bjval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBJ(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBJ(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBJ(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function bjRng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ================================================================
+     1) SYSTOLIC ARRAY — the model. n x n output-stationary grid.
+     Cell (i,j) accumulates C[i][j]. A[i][k] is injected at the
+     left edge of row i at cycle i+k and forwarded right one cell
+     per cycle; B[k][j] is injected at the top of column j at
+     cycle j+k and forwarded down. They meet in cell (i,j) at
+     cycle i+j+k. Total cycles 3n-2, MACs n^3, each cell MACs
+     exactly n times. A serial MAC needs n^3 cycles.
+     ================================================================ */
+  function bjSysRun(A, B) {
+    const n = A.length;
+    const cycles = 3 * n - 2;
+    const acc = A.map(row => row.map(() => 0));
+    const frames = [];
+    let macs = 0;
+    for (let t = 0; t < cycles; t++) {
+      const active = [];
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const k = t - i - j;
+        if (k >= 0 && k < n) {
+          acc[i][j] += A[i][k] * B[k][j]; macs++;
+          active.push({ i, j, k, a: A[i][k], b: B[k][j], acc: acc[i][j] });
+        }
+      }
+      frames.push({ t, active, acc: acc.map(r => r.slice()) });
+    }
+    return { n, cycles, macs, C: acc, frames, serialCycles: n * n * n,
+      edgeWords: 2 * n * n, operandDeliveries: 2 * n * n * n };
+  }
+  function bjMatmul(A, B) {
+    return A.map((row, i) => B[0].map((_, j) => row.reduce((s, _, k) => s + A[i][k] * B[k][j], 0)));
+  }
+  const BJ_SYS_PRESETS = {
+    classic: { label: "1..9 x 9..1",
+      A: [[1, 2, 3], [4, 5, 6], [7, 8, 9]], B: [[9, 8, 7], [6, 5, 4], [3, 2, 1]] },
+    identity: { label: "A x identity",
+      A: [[2, 0, 1], [0, 3, 0], [5, 1, 4]], B: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] },
+    signed: { label: "Signed / sparse",
+      A: [[1, 0, -2], [0, 3, 0], [4, -1, 2]], B: [[2, 1, 0], [0, -1, 3], [1, 0, 2]] }
+  };
+  function bjSysVerify() {
+    let cases = 0, exact = 0;
+    const rng = bjRng(20261219);
+    [2, 3, 4].forEach(n => {
+      for (let trial = 0; trial < 80; trial++) {
+        const mk = () => Array.from({ length: n }, () => Array.from({ length: n }, () => Math.floor(rng() * 7) - 3));
+        const A = mk(), B = mk(), run = bjSysRun(A, B), want = bjMatmul(A, B);
+        cases++;
+        const perCell = {};
+        run.frames.forEach(f => f.active.forEach(c => { perCell[c.i + "," + c.j] = (perCell[c.i + "," + c.j] || 0) + 1; }));
+        if (JSON.stringify(run.C) === JSON.stringify(want) && run.cycles === 3 * n - 2 &&
+            run.macs === n * n * n && Object.keys(perCell).length === n * n &&
+            Object.keys(perCell).every(k2 => perCell[k2] === n)) exact++;
+      }
+    });
+    const demo = bjSysRun(BJ_SYS_PRESETS.classic.A, BJ_SYS_PRESETS.classic.B);
+    return { cases, exact, demoC: demo.C, demoCycles: demo.cycles, demoMacs: demo.macs,
+      pass: exact === cases && demo.cycles === 7 && demo.macs === 27 &&
+        JSON.stringify(demo.C) === JSON.stringify([[30, 24, 18], [84, 69, 54], [138, 114, 90]]) };
+  }
+  const BJ_SYS_V = bjSysVerify();
+
+  /* CARD — systolic-array, after tomasuloCard. */
+  const sys = { answered: false, preset: "classic", cycle: 0 };
+  const sysSec = document.createElement("section");
+  sysSec.className = "card stage-card"; sysSec.id = "systolicCard"; sysSec.style.marginTop = "16px";
+  sysSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · systolic array</span>' +
+    "<h2>Systolic array — data flows, sums stay</h2>" +
+    '<p class="what">An AI accelerator is not one fast multiplier; it is an array of simple cells with data flowing through them. This <b>3×3 output-stationary systolic array</b> computes <b>C = A × B</b>: cell (i, j) owns the partial sum for C[i][j] and does nothing but <b>multiply-accumulate (MAC)</b>. Row i of A enters from the left <b>staggered by i cycles</b>, column j of B enters from the top <b>staggered by j cycles</b>, and each operand is forwarded to the next cell every clock — so A[i][k] and B[k][j] arrive in cell (i, j) together at cycle <b>i + j + k</b>. Step the clock and watch the wavefront: the array fills, every cell fires, then it drains. All 27 MACs finish in <b>7 cycles</b>; one serial MAC needs 27. Each fetched operand is <b>reused by 3 cells</b> as it travels, instead of being fetched again for every MAC.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Matrices:</span><span class="seg" role="group" aria-label="Matrix preset" id="bjS-presetSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bjS-step">Step one clock</button>' +
+    '<button type="button" class="btn" id="bjS-run">Run to completion</button>' +
+    '<button type="button" class="btn" id="bjS-reset">Reset array</button></div>' +
+    '<div class="seq-state" id="bjS-state" aria-live="polite"></div>' +
+    '<div class="bj-grid" id="bjS-grid" aria-label="3 by 3 grid of multiply-accumulate cells with running partial sums"></div>' +
+    '<div class="bj-wrap"><table class="bcx-pipe" id="bjS-table" aria-label="Cycle accounting: systolic array against one serial multiply-accumulate unit"></table></div>' +
+    '<div class="decimal-line" id="bjS-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bjS-q"></span><span id="bjS-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bjS-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bjS-newq">New question</button>' +
+    '<button type="button" class="btn" data-bjslink="super">Two a cycle — superscalar →</button>' +
+    '<button type="button" class="btn" data-bjslink="booth">One multiplier, recoded — Booth →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: an n×n output-stationary array performs n<sup>3</sup> MACs in 3n − 2 cycles for one matrix product, so utilisation here is 27/(9×7) ≈ 43% — the fill and drain are the price, and they amortise when matrices are streamed through back to back, approaching n<sup>2</sup> MACs per cycle in steady state. The deeper win is data movement: 18 words enter at the edges and are forwarded cell to cell, delivering 54 MAC operands with only nearest-neighbour wires, where a serial unit fetching both operands per MAC moves 54 words from registers or memory. Real accelerators (TPU-style weight-stationary arrays) pre-load one matrix into the cells and stream the other past it; the scheduling idea — stagger the inputs so the right pair meets in the right cell — is the same.</p>';
+  const tomElBJ = $BJ("tomasuloCard");
+  if (tomElBJ && tomElBJ.parentNode) tomElBJ.parentNode.insertBefore(sysSec, tomElBJ.nextSibling);
+  else { const sv = $BJ("systemsView"); if (sv) sv.appendChild(sysSec); }
+  sysSec.querySelector("[data-bjslink='super']").addEventListener("click", () => { if (!clickMenuKeyBJ("riscv-superscalar")) jumpBJ("systolicCard"); });
+  sysSec.querySelector("[data-bjslink='booth']").addEventListener("click", () => { if (!clickMenuKeyBJ("lab-booth")) jumpBJ("systolicCard"); });
+  segBJ(sysSec.querySelector("#bjS-presetSeg"),
+    Object.keys(BJ_SYS_PRESETS).map(k => ({ v: k, label: BJ_SYS_PRESETS[k].label })), "classic",
+    v => { sys.preset = v; sys.cycle = 0; sysRender(); });
+  function sysMatHtml(M) { return M.map(r => r.join(" ")).join(" / "); }
+  function sysRender() {
+    const P = BJ_SYS_PRESETS[sys.preset];
+    const run = bjSysRun(P.A, P.B);
+    const done = sys.cycle >= run.cycles;
+    const frame = sys.cycle > 0 ? run.frames[sys.cycle - 1] : null;
+    const accNow = frame ? frame.acc : [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const activeKey = {};
+    if (frame) frame.active.forEach(c => { activeKey[c.i + "," + c.j] = c; });
+    let state = "A = <span class='bj-mono'>[" + sysMatHtml(P.A) + "]</span> · B = <span class='bj-mono'>[" + sysMatHtml(P.B) + "]</span>.";
+    if (sys.cycle === 0) {
+      state += "<br>Loaded paused, all partial sums 0. A row 0 and B column 0 enter first; row 1 and column 1 are held back one cycle, row 2 and column 2 two cycles — that stagger is what makes the right pairs meet. Step the clock.";
+    } else if (!done || sys.cycle === run.cycles) {
+      state += "<br><b>Cycle " + sys.cycle + " of " + run.cycles + "</b>: " + frame.active.length + " cell(s) MAC this clock — " +
+        frame.active.map(c => "cell (" + c.i + "," + c.j + ") adds A[" + c.i + "][" + c.k + "]×B[" + c.k + "][" + c.j + "] = " + c.a + "×" + c.b + " → " + c.acc).join("; ") + ".";
+      if (done) state += "<br><b>C = <span class='bj-mono'>[" + sysMatHtml(run.C) + "]</span></b> — every partial sum finished in the cell that owned it; nothing was ever written back mid-product.";
+    }
+    sysSec.querySelector("#bjS-state").innerHTML = state;
+    let grid = "";
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const c = activeKey[i + "," + j];
+      const cellDone = done || (sys.cycle > i + j + 2);
+      grid += '<div class="bj-pe' + (c ? " bj-active" : cellDone && sys.cycle > 0 ? " bj-done" : "") + '">' +
+        '<div style="font-size:12px">cell (' + i + "," + j + ") · C[" + i + "][" + j + "]</div>" +
+        '<div class="bj-acc bj-mono">' + accNow[i][j] + "</div>" +
+        '<div style="font-size:12px" class="bj-mono">' + (c ? "+ " + c.a + "×" + c.b : cellDone && sys.cycle > 0 ? "done" : "waiting") + "</div></div>";
+    }
+    sysSec.querySelector("#bjS-grid").innerHTML = grid;
+    const macsSoFar = run.frames.slice(0, sys.cycle).reduce((s, f) => s + f.active.length, 0);
+    sysSec.querySelector("#bjS-table").innerHTML =
+      '<tr><th class="bcx-rowlab">Accounting (3×3 × 3×3)</th><th>Systolic 3×3 array</th><th>One serial MAC</th></tr>' +
+      '<tr><td class="bcx-rowlab">MACs total</td><td>27 (9 cells × 3)</td><td>27</td></tr>' +
+      '<tr><td class="bcx-rowlab">Cycles for one product</td><td><b>7</b> (3n − 2: fill, fire, drain)</td><td><b>27</b> (one MAC per cycle)</td></tr>' +
+      '<tr><td class="bcx-rowlab">MACs done by now</td><td>' + macsSoFar + " after " + sys.cycle + " cycle(s)</td><td>" + Math.min(sys.cycle, 27) + " after " + sys.cycle + " cycle(s)</td></tr>" +
+      '<tr><td class="bcx-rowlab">Operand words fetched at the edge</td><td>18 (9 of A + 9 of B), each forwarded and <b>reused 3×</b></td><td>54 if both operands are fetched per MAC</td></tr>' +
+      '<tr><td class="bcx-rowlab">Cell utilisation, one product</td><td>27/(9×7) ≈ 43% — fill/drain; streaming products back to back approaches 9 MACs/cycle</td><td>100% of one cell</td></tr>';
+    const dis = !sys.answered;
+    sysSec.querySelectorAll("#bjS-presetSeg button").forEach(b => { b.disabled = dis; });
+    ["bjS-step", "bjS-run", "bjS-reset"].forEach(id => { sysSec.querySelector("#" + id).disabled = dis; });
+  }
+  sysSec.querySelector("#bjS-step").addEventListener("click", () => { if (sys.cycle < 7) sys.cycle++; sysRender(); });
+  sysSec.querySelector("#bjS-run").addEventListener("click", () => { sys.cycle = 7; sysRender(); });
+  sysSec.querySelector("#bjS-reset").addEventListener("click", () => { sys.cycle = 0; sysRender(); });
+  sayBJ(sysSec.querySelector("#bjS-verify"), BJ_SYS_V.pass,
+    "Load self-test — " + BJ_SYS_V.exact + "/" + BJ_SYS_V.cases + " seeded matrix products (n = 2, 3, 4) match naive multiplication exactly, each in 3n − 2 cycles with every cell MACing exactly n times; the demo product is [30 24 18 / 84 69 54 / 138 114 90] in 7 cycles, 27 MACs.");
+  askQuizBJ(sysSec, "bjS", [
+    { q: "Predict first: A[i][k] and B[k][j] must meet in cell (i, j). With rows and columns staggered by their index, at which cycle does that meeting happen?", opts: ["Cycle k — all cells fire together", "Cycle i + j + k", "Cycle i × j × k"], a: 1,
+      why: "A[i][k] enters row i at cycle i + k and needs j more cycles to be forwarded to column j; B[k][j] enters column j at cycle j + k and needs i cycles to reach row i. Both arrive at i + j + k — the stagger is exactly what synchronises them." },
+    { q: "Predict first: this 3×3 array does 27 MACs in 7 cycles, so utilisation is only about 43%. Why is a bigger array, fed a stream of matrices, still the right design?", opts: ["Utilisation does not matter", "Fill and drain are fixed overhead: streamed back to back, the array approaches 9 MACs per cycle, and operands are reused by forwarding instead of refetched", "Bigger arrays have faster clocks"], a: 1,
+      why: "The 3n − 2 latency is paid once per product, but a stream of products keeps every cell busy in steady state. And each fetched word serves n cells as it travels, so data movement — usually the real energy cost — falls by the reuse factor." },
+    { q: "Predict first: why stagger row 1 of A by one cycle instead of injecting every row at cycle 0?", opts: ["To save power", "Without the stagger, A[1][0] would reach cell (1, 0) before B[0][0] has been forwarded down to it — the wrong pairs would meet", "The edge pins cannot all drive at once"], a: 1,
+      why: "B[0][0] needs one cycle to travel from cell (0, 0) down to cell (1, 0). Holding A row 1 back by one cycle lines A[1][0] up with it. Systolic timing is a schedule first and a circuit second." }
+  ], sys, sysRender);
+  sysRender();
+
+  /* ================================================================
+     2) ARBITER PUF — the model. Eight mux stages; challenge bit
+     0 routes straight, 1 crosses the two paths. In the standard
+     linear delay model each chip owns a per-stage delay-difference
+     vector delta (manufacturing variation, seeded per virtual
+     chip) and the signed arrival margin is
+       Delta(c) = sum_i phi_i(c) * delta_i,
+       phi_i(c) = product over j>=i of (1 - 2 c_j),
+     because every cross downstream of stage i swaps which path
+     that stage delay difference favours. Response bit is 1 when
+     Delta > 0. Temperature noise adds a seeded per-stage jitter,
+     scaled by the noise level; small-|Delta| challenges flip
+     first, which is why the raw response is never quite stable.
+     ================================================================ */
+  const BJ_PUF_STAGES = 8, BJ_PUF_SEEDS = [11, 222, 3333, 44444];
+  function bjPufChip(seed) {
+    const rng = bjRng(seed);
+    return Array.from({ length: BJ_PUF_STAGES }, () => ((rng() + rng() + rng()) / 3 * 2 - 1) * 14);
+  }
+  const BJ_PUF_CHIPS = BJ_PUF_SEEDS.map(bjPufChip);
+  const BJ_PUF_CHALLENGES = (function () {
+    const rng = bjRng(999);
+    return Array.from({ length: 32 }, () => Array.from({ length: BJ_PUF_STAGES }, () => rng() < 0.5 ? 1 : 0));
+  })();
+  function bjPufRace(deltas, chal, noise, scale) {
+    const rows = []; let total = 0;
+    for (let i = 0; i < BJ_PUF_STAGES; i++) {
+      let phi = 1;
+      for (let j = i; j < BJ_PUF_STAGES; j++) phi *= (1 - 2 * chal[j]);
+      let contrib = phi * deltas[i];
+      if (noise) contrib += scale * noise[i];
+      total += contrib;
+      rows.push({ i, c: chal[i], phi, delta: deltas[i], contrib, total });
+    }
+    return { bit: total > 0 ? 1 : 0, margin: total, rows };
+  }
+  function bjPufNoise(seed) {
+    const rng = bjRng(seed);
+    return Array.from({ length: BJ_PUF_STAGES }, () => (rng() + rng() + rng()) / 3 * 2 - 1);
+  }
+  function bjPufMeasure() {
+    const resps = BJ_PUF_CHIPS.map(d => BJ_PUF_CHALLENGES.map(ch => bjPufRace(d, ch).bit));
+    const pairDist = [];
+    for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) {
+      pairDist.push(resps[a].filter((x, i) => x !== resps[b][i]).length / 32);
+    }
+    const uniqMean = pairDist.reduce((s, x) => s + x, 0) / pairDist.length;
+    const flipsAt = scale => BJ_PUF_CHIPS.map((d, ci) =>
+      BJ_PUF_CHALLENGES.filter((ch, chi) =>
+        bjPufRace(d, ch, bjPufNoise(7000 + ci * 100 + chi), scale).bit !== bjPufRace(d, ch).bit).length);
+    return { resps, pairDist, uniqMean,
+      ones: resps.map(r => r.reduce((s, x) => s + x, 0)),
+      flips1: flipsAt(1), flips4: flipsAt(4), flips8: flipsAt(8) };
+  }
+  function bjPufVerify() {
+    const m = bjPufMeasure();
+    /* repeatability: same chip, same challenge, no noise — identical */
+    let repeatOk = true;
+    BJ_PUF_CHIPS.forEach(d => BJ_PUF_CHALLENGES.forEach(ch => {
+      if (bjPufRace(d, ch).bit !== bjPufRace(d, ch).bit) repeatOk = false;
+    }));
+    /* weakest-first: at high noise, flipped challenges have smaller
+       mean |margin| than unflipped ones, on every chip */
+    let weakestOk = true;
+    BJ_PUF_CHIPS.forEach((d, ci) => {
+      const flipped = [], kept = [];
+      BJ_PUF_CHALLENGES.forEach((ch, chi) => {
+        const base = bjPufRace(d, ch);
+        const got = bjPufRace(d, ch, bjPufNoise(7000 + ci * 100 + chi), 8);
+        (got.bit !== base.bit ? flipped : kept).push(Math.abs(base.margin));
+      });
+      const mean = a => a.reduce((s, x) => s + x, 0) / Math.max(1, a.length);
+      if (!flipped.length || mean(flipped) >= mean(kept)) weakestOk = false;
+    });
+    const tot = a => a.reduce((s, x) => s + x, 0);
+    return { measure: m, repeatOk, weakestOk,
+      pass: repeatOk && weakestOk && m.uniqMean > 0.4 && m.uniqMean < 0.6 &&
+        m.ones.every(o => o >= 10 && o <= 22) &&
+        tot(m.flips1) < tot(m.flips4) && tot(m.flips4) < tot(m.flips8) };
+  }
+  const BJ_PUF_V = bjPufVerify();
+
+  /* CARD — arbiter-puf, after diffieHellmanCard. */
+  const puf = { answered: false, chip: 0, chal: [1, 0, 1, 1, 0, 0, 1, 0], stage: 0, noise: 0, enrolled: false };
+  const pufSec = document.createElement("section");
+  pufSec.className = "card stage-card"; pufSec.id = "arbiterPufCard"; pufSec.style.marginTop = "16px";
+  pufSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · hardware identity</span>' +
+    "<h2>Arbiter PUF — identity from silicon variation</h2>" +
+    '<p class="what">Two paths through eight mux stages are drawn <b>nominally identical</b>. A <b>challenge</b> sets each mux straight (0) or crossed (1), both paths launch together, and an <b>arbiter</b> records which edge arrives first: that is one <b>response bit</b>. Nothing in the design decides the winner — <b>manufacturing variation</b> does. Each virtual chip here owns a seeded per-stage delay-difference vector δ (in picoseconds); the signed margin is <b>Δ = Σ φ<sub>i</sub>δ<sub>i</sub></b>, where every cross downstream of a stage flips the sign of its contribution. Same challenge, different chip: a different bit about half the time (<b>uniqueness</b>). Same chip, same challenge, hotter silicon: the weakest bits flip (<b>reliability</b>) — which is why a PUF response is never used raw as a key.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Virtual chip:</span><span class="seg" role="group" aria-label="Virtual chip" id="bjP-chipSeg"></span>' +
+    '<span style="font-size:13px">Temperature noise:</span><span class="seg" role="group" aria-label="Temperature noise level" id="bjP-noiseSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Challenge bits (stage 1 → 8, click to flip):</span><span id="bjP-chal" style="display:flex;gap:6px;flex-wrap:wrap"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bjP-step">Step the race</button>' +
+    '<button type="button" class="btn" id="bjP-run">Run to the arbiter</button>' +
+    '<button type="button" class="btn" id="bjP-enrol">Enrol 32 challenges × 4 chips</button>' +
+    '<button type="button" class="btn" id="bjP-reset">Reset race</button></div>' +
+    '<div class="seq-state" id="bjP-state" aria-live="polite"></div>' +
+    '<div class="bj-wrap"><table class="bcx-pipe" id="bjP-table" aria-label="Per-stage delay contributions and running margin for the current race"></table></div>' +
+    '<div class="decimal-line" id="bjP-enrolOut" aria-live="polite"></div>' +
+    '<div class="decimal-line" id="bjP-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bjP-q"></span><span id="bjP-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bjP-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bjP-newq">New question</button>' +
+    '<button type="button" class="btn" data-bjplink="dh">A secret nobody sent — Diffie-Hellman →</button>' +
+    '<button type="button" class="btn" data-bjplink="pierce">Delay is identity — the ring oscillator →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: the linear model Δ(c) = Σ φ<sub>i</sub>(c)δ<sub>i</sub> is also the attack — with enough challenge-response pairs, an adversary fits δ by linear regression (or an SVM) and predicts responses to unseen challenges, which is why plain arbiter PUFs are modelling-attack bait and real designs add non-linearity (XOR arbiter PUFs, feed-forward loops) plus a fuzzy extractor: enrolment stores helper data so a noisy re-read can be corrected back to the exact enrolled key without storing the key. Uniqueness near 50% and reliability near 100% pull against each other through the same margin distribution: the challenges that make chips distinguishable are exactly the ones temperature can flip.</p>';
+  const dhElBJ = $BJ("diffieHellmanCard");
+  if (dhElBJ && dhElBJ.parentNode) dhElBJ.parentNode.insertBefore(pufSec, dhElBJ.nextSibling);
+  else { const cv = $BJ("circuitsView"); if (cv) cv.appendChild(pufSec); }
+  pufSec.querySelector("[data-bjplink='dh']").addEventListener("click", () => { if (!clickMenuKeyBJ("diffie-hellman")) jumpBJ("arbiterPufCard"); });
+  pufSec.querySelector("[data-bjplink='pierce']").addEventListener("click", () => { if (!clickMenuKeyBJ("pierce-oscillator")) jumpBJ("arbiterPufCard"); });
+  segBJ(pufSec.querySelector("#bjP-chipSeg"),
+    [0, 1, 2, 3].map(i => ({ v: i, label: "Chip " + (i + 1) })), 0,
+    v => { puf.chip = Number(v); puf.stage = 0; pufRender(); });
+  segBJ(pufSec.querySelector("#bjP-noiseSeg"),
+    [{ v: 0, label: "Nominal" }, { v: 2, label: "Warm" }, { v: 6, label: "Hot" }], 0,
+    v => { puf.noise = Number(v); pufRender(); });
+  function pufRender() {
+    const deltas = BJ_PUF_CHIPS[puf.chip];
+    const clean = bjPufRace(deltas, puf.chal);
+    const noisy = puf.noise > 0
+      ? bjPufRace(deltas, puf.chal, bjPufNoise(4242 + puf.chip * 17 + parseInt(puf.chal.join(""), 2)), puf.noise)
+      : clean;
+    const race = noisy;
+    const chalHost = pufSec.querySelector("#bjP-chal"); chalHost.innerHTML = "";
+    puf.chal.forEach((b, i) => {
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn bj-bit bj-mono";
+      btn.textContent = b; btn.setAttribute("aria-pressed", b ? "true" : "false");
+      btn.setAttribute("aria-label", "Challenge bit stage " + (i + 1) + ", currently " + b + (b ? " (cross)" : " (straight)"));
+      btn.disabled = !puf.answered;
+      btn.addEventListener("click", () => { puf.chal[i] ^= 1; puf.stage = 0; pufRender(); });
+      chalHost.appendChild(btn);
+    });
+    let state = "Chip " + (puf.chip + 1) + " delay differences δ = <span class='bj-mono'>[" +
+      deltas.map(d => d.toFixed(1)).join(", ") + "] ps</span> · challenge <span class='bj-mono'>" + puf.chal.join("") + "</span>" +
+      (puf.noise > 0 ? " · temperature noise on (scale " + puf.noise + ")" : " · nominal temperature") + ".";
+    if (puf.stage === 0) {
+      state += "<br>Loaded paused at the launch: both edges leave together. Step the race stage by stage — each mux either keeps the paths straight or crosses them, flipping which path that stage delay difference favours.";
+    } else {
+      const r = race.rows[puf.stage - 1];
+      state += "<br><b>Stage " + puf.stage + " of 8</b>: challenge bit " + r.c + " (" + (r.c ? "cross" : "straight") +
+        "), sign φ = " + (r.phi > 0 ? "+1" : "−1") + ", contribution " + r.contrib.toFixed(1) +
+        " ps, running margin Δ = <b>" + r.total.toFixed(1) + " ps</b>" +
+        (r.total > 0 ? " — path A ahead." : " — path B ahead.");
+      if (puf.stage >= 8) {
+        state += "<br>Arbiter: Δ = <b>" + race.margin.toFixed(1) + " ps</b>, response bit <b>" + race.bit + "</b>." +
+          (puf.noise > 0
+            ? (race.bit !== clean.bit
+              ? " <span class='bj-hot-t'>Temperature flipped this bit</span> — at nominal temperature chip " + (puf.chip + 1) + " answers " + clean.bit + " (Δ = " + clean.margin.toFixed(1) + " ps). A margin that small is a coin toss with a thermometer."
+              : " Same bit as at nominal temperature (Δ = " + clean.margin.toFixed(1) + " ps): this margin was wide enough to absorb the noise.")
+            : " Re-run this exact challenge on another chip and the bit is a fresh coin toss; heat this chip and only the small-margin challenges flip.");
+      }
+    }
+    pufSec.querySelector("#bjP-state").innerHTML = state;
+    let html = '<tr><th class="bcx-rowlab">Stage</th><th>Challenge</th><th>Sign φ</th><th>δ (ps)</th><th>Contribution (ps)</th><th>Running Δ (ps)</th></tr>';
+    if (puf.stage > 0) {
+      race.rows.slice(0, puf.stage).forEach(r => {
+        html += '<tr><td class="bcx-rowlab">' + (r.i + 1) + '</td><td class="bj-mono">' + r.c + (r.c ? " cross" : " straight") +
+          "</td><td>" + (r.phi > 0 ? "+1" : "−1") + "</td><td>" + r.delta.toFixed(1) + "</td><td>" +
+          r.contrib.toFixed(1) + "</td><td><b>" + r.total.toFixed(1) + "</b></td></tr>";
+      });
+    } else {
+      html += '<tr><td class="bcx-rowlab" colspan="6">The stage table appears as you step the race.</td></tr>';
+    }
+    pufSec.querySelector("#bjP-table").innerHTML = html;
+    const m = BJ_PUF_V.measure;
+    pufSec.querySelector("#bjP-enrolOut").innerHTML = puf.enrolled
+      ? "Enrolment — 32 fixed challenges on each chip. Responses: " +
+        m.resps.map((r, i) => "chip " + (i + 1) + " <span class='bj-mono'>" + r.join("") + "</span> (" + m.ones[i] + " ones)").join(" · ") +
+        ".<br><b>Uniqueness:</b> mean pairwise Hamming distance <b>" + (m.uniqMean * 100).toFixed(1) + "%</b> (ideal 50%: knowing one chip tells you nothing about another). " +
+        "<b>Reliability:</b> re-reading the same 32 challenges flips " + m.flips1.reduce((s, x) => s + x, 0) + "/128 bits at noise scale 1, " +
+        m.flips4.reduce((s, x) => s + x, 0) + "/128 at scale 4, " + m.flips8.reduce((s, x) => s + x, 0) +
+        "/128 at scale 8 — and the flipped challenges are the small-|Δ| ones. Enrolment must store helper data to correct those flips; the raw bits are not a key."
+      : "Enrolment appears here: 32 challenges × 4 chips, uniqueness across chips against reliability under temperature noise.";
+    const dis = !puf.answered;
+    pufSec.querySelectorAll("#bjP-chipSeg button, #bjP-noiseSeg button").forEach(b => { b.disabled = dis; });
+    ["bjP-step", "bjP-run", "bjP-enrol", "bjP-reset"].forEach(id => { pufSec.querySelector("#" + id).disabled = dis; });
+  }
+  pufSec.querySelector("#bjP-step").addEventListener("click", () => { if (puf.stage < 8) puf.stage++; pufRender(); });
+  pufSec.querySelector("#bjP-run").addEventListener("click", () => { puf.stage = 8; pufRender(); });
+  pufSec.querySelector("#bjP-enrol").addEventListener("click", () => { puf.enrolled = true; pufRender(); });
+  pufSec.querySelector("#bjP-reset").addEventListener("click", () => { puf.stage = 0; pufRender(); });
+  sayBJ(pufSec.querySelector("#bjP-verify"), BJ_PUF_V.pass,
+    "Load self-test — same chip and challenge always repeat exactly at nominal temperature; across 4 chips × 32 challenges mean uniqueness is " +
+    (BJ_PUF_V.measure.uniqMean * 100).toFixed(1) + "% with balanced ones counts (" + BJ_PUF_V.measure.ones.join("/") +
+    "); temperature-noise flips grow with noise scale and land on the smallest-margin challenges first.");
+  askQuizBJ(pufSec, "bjP", [
+    { q: "Predict first: the same challenge is run on chip 1 and chip 2. How often do the response bits differ, ideally?", opts: ["Never — same design, same answer", "About half the time — variation, not design, decides each race", "Always — chips are opposites"], a: 1,
+      why: "The paths are nominally identical, so the winner is decided by each chip own random delay differences. Independent variation means agreement is a coin toss: uniqueness near 50% is the signature of a good PUF." },
+    { q: "Predict first: the chip is heated and the same challenge re-read. Which challenges flip their response bit?", opts: ["The ones with the largest margin |Δ|", "The ones with the smallest margin |Δ| — noise only has to beat a near-tie", "All of them at once"], a: 1,
+      why: "Temperature jitter adds a few picoseconds of noise to Δ. A challenge decided by 20 ps shrugs it off; one decided by 0.5 ps flips. Reliability is a margin-distribution problem, which is why enrolment needs error correction (a fuzzy extractor), not hope." },
+    { q: "Predict first: an attacker collects many challenge-response pairs from one chip. Why is the plain arbiter PUF in trouble?", opts: ["The responses wear out", "Δ is linear in the unknown δ vector, so the pairs let the attacker fit δ and predict unseen challenges", "Challenges cannot repeat"], a: 1,
+      why: "Each pair reveals the sign of Σ φ_i(c)δ_i — a linear inequality in only 8 unknowns here. Enough pairs pin δ down (logistic regression / SVM modelling attacks), and the clone is mathematical, not silicon. XOR and feed-forward variants exist to break that linearity." }
+  ], puf, pufRender);
+  pufRender();
+
+  /* ================================================================
+     3) MARK-AND-SWEEP GC — the model. A 64-unit heap, eight
+     8-unit objects. Roots R1 -> A, R2 -> D. A -> B -> C -> B is a
+     live cycle; D -> C shares it. X -> Y -> X is an unreachable
+     cycle (each refcount 1, so reference counting can never
+     reclaim it); Z -> W is an unreachable chain. Mark walks from
+     the roots with a worklist; sweep returns unmarked objects to
+     the free list, leaving four 8-unit holes (32 free units) in
+     which a 12-unit allocation fails — external fragmentation.
+     Compaction slides live objects to low addresses and rewrites
+     every root and field pointer to the new addresses.
+     ================================================================ */
+  const BJ_GC_HEAP = 64;
+  function bjGcNew(dropR2) {
+    const objs = [
+      { id: "A", addr: 0, size: 8, fields: ["B"] },
+      { id: "X", addr: 8, size: 8, fields: ["Y"] },
+      { id: "B", addr: 16, size: 8, fields: ["C"] },
+      { id: "Y", addr: 24, size: 8, fields: ["X"] },
+      { id: "C", addr: 32, size: 8, fields: ["B"] },
+      { id: "Z", addr: 40, size: 8, fields: ["W"] },
+      { id: "D", addr: 48, size: 8, fields: ["C"] },
+      { id: "W", addr: 56, size: 8, fields: [] }
+    ];
+    const byId = {};
+    objs.forEach(o => { o.marked = false; o.state = "heap"; byId[o.id] = o; });
+    const roots = { R1: "A", R2: dropR2 ? null : "D" };
+    let phase = "mark";               /* mark -> sweep -> alloc */
+    let worklist = [roots.R1, roots.R2].filter(Boolean);
+    let swept = [], allocs = [], compacted = false, nextAlloc = 1;
+    let lastEvent = "Heap loaded: roots R1 → A" + (dropR2 ? " (R2 dropped — D has no root)" : ", R2 → D") +
+      ". Nothing is marked yet. Step the mark phase.";
+    function freeBlocks() {
+      const occupied = objs.filter(o => o.state !== "free")
+        .concat(allocs).map(o => ({ addr: o.addr, size: o.size }))
+        .sort((a, b) => a.addr - b.addr);
+      const blocks = []; let cur = 0;
+      occupied.forEach(o => { if (o.addr > cur) blocks.push({ addr: cur, size: o.addr - cur }); cur = Math.max(cur, o.addr + o.size); });
+      if (cur < BJ_GC_HEAP) blocks.push({ addr: cur, size: BJ_GC_HEAP - cur });
+      return blocks;
+    }
+    function markStep() {
+      if (phase !== "mark") return false;
+      if (!worklist.length) { phase = "sweep"; lastEvent = "Mark complete: worklist empty. Reachable and marked: " +
+        objs.filter(o => o.marked).map(o => o.id).join(", ") + ". Everything else — including the X↔Y cycle — is garbage, whatever its refcount says. Now sweep."; return true; }
+      const id = worklist.shift(), o = byId[id];
+      if (o.marked) { lastEvent = "Worklist pops " + id + ": already marked (reached by another path — cycles and sharing end here, not in a loop)."; return true; }
+      o.marked = true;
+      const fresh = o.fields.filter(f => !byId[f].marked);
+      fresh.forEach(f => worklist.push(f));
+      lastEvent = "Mark " + id + " @" + o.addr + (o.fields.length
+        ? "; follow its field(s) to " + o.fields.join(", ") + (fresh.length ? " — pushed on the worklist." : " — already marked.")
+        : "; no fields to follow.");
+      if (!worklist.length) { /* next step announces completion */ }
+      return true;
+    }
+    function sweepStep() {
+      if (phase === "mark") { while (phase === "mark") markStep(); }
+      if (phase !== "sweep") return false;
+      const victim = objs.find(o => !o.marked && o.state === "heap");
+      if (!victim) {
+        phase = "alloc";
+        const fb = freeBlocks();
+        lastEvent = "Sweep complete: free list holds " + fb.map(b => b.size + " units @" + b.addr).join(", ") +
+          " — " + fb.reduce((s, b) => s + b.size, 0) + " free units in " + fb.length +
+          " hole(s). Try allocating 12 units.";
+        return true;
+      }
+      victim.state = "free"; swept.push(victim.id);
+      lastEvent = "Sweep " + victim.id + " @" + victim.addr + ": unmarked, so its " + victim.size +
+        " units return to the free list" + (victim.id === "X" || victim.id === "Y"
+          ? " — reference counting never could: X and Y each held the other refcount at 1 forever." : ".");
+      return true;
+    }
+    function allocate(size) {
+      if (phase === "mark" || phase === "sweep") { while (phase !== "alloc") sweepStep(); }
+      const fb = freeBlocks();
+      const totalFree = fb.reduce((s, b) => s + b.size, 0);
+      const fit = fb.find(b => b.size >= size);
+      if (!fit) {
+        lastEvent = "Allocate " + size + " units: FAILED. There are " + totalFree +
+          " free units, but the largest hole is " + Math.max.apply(null, fb.map(b => b.size).concat([0])) +
+          " — external fragmentation. Compact, then try again.";
+        return false;
+      }
+      const o = { id: "N" + (nextAlloc++), addr: fit.addr, size, fields: [], marked: true, state: "new" };
+      allocs.push(o);
+      lastEvent = "Allocate " + size + " units: first-fit places " + o.id + " @" + o.addr +
+        (fit.size > size ? ", splitting the " + fit.size + "-unit hole and leaving " + (fit.size - size) + " units free." : ", exactly filling the hole.");
+      return true;
+    }
+    function compact() {
+      if (phase !== "alloc") { while (phase !== "alloc") sweepStep(); }
+      const live = objs.filter(o => o.marked && o.state === "heap").sort((a, b) => a.addr - b.addr);
+      let cur = 0; const moves = [];
+      live.forEach(o => { if (o.addr !== cur) moves.push(o.id + " " + o.addr + "→" + cur); o.addr = cur; cur += o.size; });
+      allocs.sort((a, b) => a.addr - b.addr).forEach(o => { if (o.addr !== cur) moves.push(o.id + " " + o.addr + "→" + cur); o.addr = cur; cur += o.size; });
+      compacted = true;
+      lastEvent = "Compaction: live objects slide to low addresses (" + (moves.length ? moves.join(", ") : "already compact") +
+        "); every root and field pointer is rewritten to the new address — R1 → A @" + byId.A.addr +
+        (roots.R2 ? ", R2 → D @" + byId.D.addr : "") + ", A.field → B @" + byId.B.addr +
+        ", C.field → B @" + byId.B.addr + ". One free block of " + (BJ_GC_HEAP - cur) + " units @" + cur + " remains.";
+      return true;
+    }
+    function snapshot() {
+      return { phase, worklist: worklist.slice(), roots: { R1: roots.R1, R2: roots.R2 },
+        objs: objs.map(o => ({ id: o.id, addr: o.addr, size: o.size, fields: o.fields.slice(), marked: o.marked, state: o.state })),
+        allocs: allocs.map(o => ({ id: o.id, addr: o.addr, size: o.size })),
+        freeBlocks: freeBlocks(), swept: swept.slice(), compacted, lastEvent,
+        markedIds: objs.filter(o => o.marked).map(o => o.id),
+        refcounts: objs.map(o => ({ id: o.id,
+          rc: objs.filter(p => p.fields.indexOf(o.id) >= 0).length +
+              Object.keys(roots).filter(r => roots[r] === o.id).length })) };
+    }
+    return { markStep, sweepStep, allocate, compact, snapshot };
+  }
+  function bjGcVerify() {
+    const g = bjGcNew(false);
+    let guard = 0;
+    while (g.snapshot().phase === "mark" && guard++ < 40) g.markStep();
+    const marked = g.snapshot().markedIds.slice().sort().join(",");
+    guard = 0;
+    while (g.snapshot().phase === "sweep" && guard++ < 40) g.sweepStep();
+    const afterSweep = g.snapshot();
+    const alloc12Before = g.allocate(12);
+    const fragEvent = g.snapshot().lastEvent;
+    g.compact();
+    const afterCompact = g.snapshot();
+    const alloc12After = g.allocate(12);
+    const finalSnap = g.snapshot();
+    /* pointer integrity after compaction: roots/fields name live
+       objects, addresses are packed with no overlap */
+    const liveIds = afterCompact.objs.filter(o => o.marked).map(o => o.id);
+    const ptrOk = ["A", "B", "C", "D"].every(id => liveIds.indexOf(id) >= 0) &&
+      afterCompact.objs.filter(o => o.marked).every(o =>
+        o.fields.every(f => liveIds.indexOf(f) >= 0));
+    const packed = afterCompact.objs.filter(o => o.marked).map(o => o.addr).sort((a, b) => a - b).join(",") === "0,8,16,24";
+    const rc = {}; afterSweep.refcounts.forEach(r => { rc[r.id] = r.rc; });
+    /* dropping R2 makes D garbage too */
+    const g2 = bjGcNew(true);
+    guard = 0;
+    while (g2.snapshot().phase === "mark" && guard++ < 40) g2.markStep();
+    const markedDropped = g2.snapshot().markedIds.slice().sort().join(",");
+    return { marked, swept: afterSweep.swept, freeAfterSweep: afterSweep.freeBlocks,
+      alloc12Before, alloc12After, fragEvent, ptrOk, packed, rc, markedDropped,
+      finalFree: finalSnap.freeBlocks,
+      pass: marked === "A,B,C,D" && afterSweep.swept.slice().sort().join(",") === "W,X,Y,Z" &&
+        afterSweep.freeBlocks.length === 4 && afterSweep.freeBlocks.every(b => b.size === 8) &&
+        alloc12Before === false && alloc12After === true && ptrOk && packed &&
+        rc.X === 1 && rc.Y === 1 && markedDropped === "A,B,C" };
+  }
+  const BJ_GC_V = bjGcVerify();
+
+  /* CARD — mark-sweep-gc, after os-memalloc. */
+  const gc = { answered: false, dropR2: false, heap: bjGcNew(false) };
+  const gcSec = document.createElement("section");
+  gcSec.className = "card stage-card"; gcSec.id = "markSweepCard"; gcSec.style.marginTop = "16px";
+  gcSec.innerHTML =
+    '<span class="stage-tag">Operating Systems · garbage collection</span>' +
+    "<h2>Mark-and-sweep — cycles cannot hide</h2>" +
+    '<p class="what">Reference counting reclaims an object when its count hits zero — so the unreachable cycle <b>X ↔ Y</b> below, each holding the other count at 1, leaks forever. A tracing collector asks a different question: <b>what is reachable from the roots?</b> Roots <b>R1 → A</b> and <b>R2 → D</b> reach A → B → C → B (a live cycle) and D → C; X, Y and the chain Z → W are reachable from nothing. <b>Mark</b> walks the graph with a worklist, <b>sweep</b> returns every unmarked object to the <b>free list</b> — four 8-unit holes, 32 free units — and then a <b>12-unit allocation fails anyway</b>: external fragmentation. <b>Compaction</b> slides the live objects together and fixes every pointer. Drop root R2 and re-run to watch D become garbage too.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Root R2:</span><span class="seg" role="group" aria-label="Root R2 kept or dropped" id="bjG-rootSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bjG-step">Step mark / sweep</button>' +
+    '<button type="button" class="btn" id="bjG-run">Run mark + sweep</button>' +
+    '<button type="button" class="btn" id="bjG-alloc6">Allocate 6 units</button>' +
+    '<button type="button" class="btn" id="bjG-alloc12">Allocate 12 units</button>' +
+    '<button type="button" class="btn" id="bjG-compact">Compact heap</button>' +
+    '<button type="button" class="btn" id="bjG-reset">Reset heap</button></div>' +
+    '<div class="seq-state" id="bjG-state" aria-live="polite"></div>' +
+    '<div class="bj-heap" id="bjG-heap" aria-label="Heap layout: objects, marked state, free holes and new allocations by address"></div>' +
+    '<div class="bj-wrap"><table class="bcx-pipe" id="bjG-table" aria-label="Objects with address, fields, refcount and collector state"></table></div>' +
+    '<div class="decimal-line" id="bjG-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bjG-q"></span><span id="bjG-opts" style="display:flex;gap:6px;flex-wrap:wrap"></span><span class="lab-check-fb" id="bjG-fb" aria-live="polite"></span></div>' +
+    '<div class="share-row"><button type="button" class="btn" id="bjG-newq">New question</button>' +
+    '<button type="button" class="btn" data-bjglink="alloc">First-fit and holes — memory allocation →</button>' +
+    '<button type="button" class="btn" data-bjglink="cow">Share, then copy — copy-on-write fork →</button></div>' +
+    '<p class="cp-formal adv-only">Formally: mark-and-sweep costs time proportional to the live graph plus a sweep over the whole heap, and it must stop the world (or use write barriers and concurrent marking) because a mutator moving pointers mid-mark can hide a live object. Compaction is what makes the collector pay twice — moving objects and rewriting every pointer — in exchange for bump-pointer allocation and no external fragmentation; copying collectors (Cheney, generational young spaces) fuse mark, sweep and compact into one traversal and bet that most objects die young. The reachability definition is the whole insight: garbage is not "count zero", it is "no path from a root", and cycles stop being special.</p>';
+  const memElBJ = $BJ("os-memalloc");
+  if (memElBJ && memElBJ.parentNode) memElBJ.parentNode.insertBefore(gcSec, memElBJ.nextSibling);
+  else { const sv = $BJ("systemsView"); if (sv) sv.appendChild(gcSec); }
+  gcSec.querySelector("[data-bjglink='alloc']").addEventListener("click", () => { if (!clickMenuKeyBJ("sys-memalloc")) jumpBJ("markSweepCard"); });
+  gcSec.querySelector("[data-bjglink='cow']").addEventListener("click", () => { if (!clickMenuKeyBJ("cow-fork")) jumpBJ("markSweepCard"); });
+  segBJ(gcSec.querySelector("#bjG-rootSeg"),
+    [{ v: "keep", label: "R2 → D kept" }, { v: "drop", label: "R2 dropped" }], "keep",
+    v => { gc.dropR2 = v === "drop"; gc.heap = bjGcNew(gc.dropR2); gcRender(); });
+  function gcRender() {
+    const s = gc.heap.snapshot();
+    const byId = {}; s.objs.forEach(o => { byId[o.id] = o; });
+    gcSec.querySelector("#bjG-state").innerHTML =
+      "Phase: <b>" + s.phase + "</b> · roots R1 → A @" + byId.A.addr +
+      (s.roots.R2 ? ", R2 → D @" + byId.D.addr : ", R2 dropped") +
+      " · worklist: <span class='bj-mono'>[" + s.worklist.join(", ") + "]</span>" +
+      " · marked: <span class='bj-mono'>[" + s.markedIds.join(", ") + "]</span><br>" + s.lastEvent;
+    /* heap bar in address order, free holes interleaved */
+    const cells = [];
+    s.objs.filter(o => o.state !== "free").forEach(o => cells.push({ addr: o.addr, size: o.size,
+      label: o.id, sub: "@" + o.addr,
+      cls: o.marked ? "bj-marked bj-live" : (s.phase === "alloc" ? "bj-garbage" : "") }));
+    s.allocs.forEach(o => cells.push({ addr: o.addr, size: o.size, label: o.id, sub: "@" + o.addr, cls: "bj-new" }));
+    s.freeBlocks.forEach(b => cells.push({ addr: b.addr, size: b.size, label: "free", sub: b.size + "u @" + b.addr, cls: "bj-free" }));
+    cells.sort((a, b) => a.addr - b.addr);
+    gcSec.querySelector("#bjG-heap").innerHTML = cells.map(c =>
+      '<div class="bj-obj ' + c.cls + '" style="flex:' + c.size + ' 1 0"><b>' + c.label + "</b><span>" + c.sub + "</span></div>").join("");
+    const rc = {}; s.refcounts.forEach(r => { rc[r.id] = r.rc; });
+    let html = '<tr><th class="bcx-rowlab">Object</th><th>Address</th><th>Fields →</th><th>Refcount</th><th>Collector state</th></tr>';
+    s.objs.slice().sort((a, b) => a.addr - b.addr).forEach(o => {
+      html += '<tr><td class="bcx-rowlab"><b>' + o.id + "</b> (" + o.size + 'u)</td><td class="bj-mono">@' + o.addr +
+        '</td><td class="bj-mono">' + (o.fields.length ? o.fields.map(f => f + " @" + byId[f].addr).join(", ") : "—") +
+        "</td><td>" + rc[o.id] + "</td><td>" +
+        (o.state === "free" ? "swept to free list" : o.marked ? "marked — live" : s.phase === "mark" ? "unmarked (so far)" : "unmarked — garbage") +
+        "</td></tr>";
+    });
+    s.allocs.forEach(o => {
+      html += '<tr><td class="bcx-rowlab"><b>' + o.id + "</b> (" + o.size + 'u)</td><td class="bj-mono">@' + o.addr +
+        '</td><td class="bj-mono">—</td><td>1</td><td>new allocation</td></tr>';
+    });
+    html += '<tr><td class="bcx-rowlab">Free list</td><td class="bj-mono" colspan="4">' +
+      (s.freeBlocks.length ? s.freeBlocks.map(b => b.size + " units @" + b.addr).join(" · ") : "empty") + "</td></tr>";
+    gcSec.querySelector("#bjG-table").innerHTML = html;
+    const dis = !gc.answered;
+    gcSec.querySelectorAll("#bjG-rootSeg button").forEach(b => { b.disabled = dis; });
+    ["bjG-step", "bjG-run", "bjG-alloc6", "bjG-alloc12", "bjG-compact", "bjG-reset"].forEach(id => {
+      gcSec.querySelector("#" + id).disabled = dis;
+    });
+  }
+  gcSec.querySelector("#bjG-step").addEventListener("click", () => {
+    const s = gc.heap.snapshot();
+    if (s.phase === "mark") gc.heap.markStep(); else gc.heap.sweepStep();
+    gcRender();
+  });
+  gcSec.querySelector("#bjG-run").addEventListener("click", () => {
+    let guard = 0;
+    while (gc.heap.snapshot().phase !== "alloc" && guard++ < 60) {
+      const s = gc.heap.snapshot();
+      if (s.phase === "mark") gc.heap.markStep(); else gc.heap.sweepStep();
+    }
+    gcRender();
+  });
+  gcSec.querySelector("#bjG-alloc6").addEventListener("click", () => { gc.heap.allocate(6); gcRender(); });
+  gcSec.querySelector("#bjG-alloc12").addEventListener("click", () => { gc.heap.allocate(12); gcRender(); });
+  gcSec.querySelector("#bjG-compact").addEventListener("click", () => { gc.heap.compact(); gcRender(); });
+  gcSec.querySelector("#bjG-reset").addEventListener("click", () => { gc.heap = bjGcNew(gc.dropR2); gcRender(); });
+  sayBJ(gcSec.querySelector("#bjG-verify"), BJ_GC_V.pass,
+    "Load self-test — marking from the roots reaches exactly A, B, C, D; sweeping reclaims W, X, Y, Z (X and Y at refcount 1 each) into four 8-unit holes; allocating 12 then fails with 32 units free, compaction packs the live objects to @0/8/16/24 with pointers intact, and the same 12-unit allocation succeeds; dropping R2 makes D garbage too (marked A, B, C only).");
+  askQuizBJ(gcSec, "bjG", [
+    { q: "Predict first: X → Y and Y → X, and no root reaches either. Reference counting reclaims them:", opts: ["Immediately — unreachable means count zero", "Never — each object count is held at 1 by the other", "After one full cycle of the counter"], a: 1,
+      why: "Refcounts count incoming pointers, not reachability. X and Y point at each other, so both counts sit at 1 forever and the cycle leaks. Marking from the roots never visits them, so mark-and-sweep reclaims the cycle without noticing it was one." },
+    { q: "Predict first: after the sweep there are 32 free units in four 8-unit holes. Allocating 12 units:", opts: ["Succeeds — 32 is more than 12", "Fails — no single hole fits 12; that is external fragmentation", "Succeeds by splitting the object across two holes"], a: 1,
+      why: "An object needs one contiguous block. Total free space is the wrong number; the largest hole is the right one. Compaction exists precisely to turn scattered holes back into one block — at the price of moving live objects and fixing every pointer." },
+    { q: "Predict first: compaction moves B from @16 to @8. What else must the collector do before the program resumes?", opts: ["Nothing — addresses are the program problem", "Rewrite every pointer to B: A.field, C.field and any root, or they dangle into the wrong object", "Re-run the mark phase"], a: 1,
+      why: "Moving an object invalidates every stored address of it. The collector knows all the pointer locations — roots and object fields — and rewrites each one. That pointer-fixing pass is why compaction is only possible in a managed heap where pointers are distinguishable from integers." }
+  ], gc, gcRender);
+  gcRender();
+
+  /* ---- menu registration + counts (DOM-based, as every round since J) ---- */
+  function addMenuItemBJ(groupName, afterKey, spec) {
+    const list = $BJ("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BJ("menuPanel"); if (p) p.hidden = true; const mb = $BJ("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBJ("Computer Architecture", "tomasulo", {
+    key: "systolic-array", label: "Systolic array — data flows, sums stay",
+    hint: "3x3 MAC grid, staggered matrix rows and columns: 27 multiply-accumulates in 7 cycles against 27 serial, each fetched operand reused by 3 cells",
+    search: "systolic array matrix multiply mac multiply accumulate tpu ai accelerator output stationary weight stationary data reuse staggered wavefront gemm neural network hardware simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="arch"]'); if (pb) pb.click(); jumpBJ("systolicCard"); }
+  });
+  addMenuItemBJ("Logic & Circuits", "diffie-hellman", {
+    key: "arbiter-puf", label: "Arbiter PUF — identity from silicon variation",
+    hint: "Race two nominally identical mux paths set by a challenge: manufacturing variation picks the winner, uniqueness across chips against reliability under temperature noise",
+    search: "arbiter puf physically unclonable function challenge response manufacturing variation silicon fingerprint uniqueness reliability temperature noise fuzzy extractor modelling attack hardware security simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBJ("arbiterPufCard"); }
+  });
+  addMenuItemBJ("Operating Systems", "sys-memalloc", {
+    key: "mark-sweep-gc", label: "Mark-and-sweep — cycles cannot hide",
+    hint: "Mark reachable objects from the roots, sweep the unreachable cycle reference counting leaks, watch fragmentation refuse an allocation, then compact and fix every pointer",
+    search: "mark and sweep garbage collector gc heap roots reachable cycle reference counting free list fragmentation compaction pointer fixing tracing collector memory management operating system simulator lab",
+    level: "intermediate", go: () => { setTopArea("systems"); syncRail("systems"); const pb = document.querySelector('#sysPicker [data-sys="os"]'); if (pb) pb.click(); jumpBJ("markSweepCard"); }
+  });
+  (function rebuildCountsBJ() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBJ = { total, counts };
+  })();
+  try {
+    window.__systolicCheck = BJ_SYS_V;
+    window.__arbiterPufCheck = BJ_PUF_V;
+    window.__markSweepCheck = BJ_GC_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBJSelfTest = {
+    systolic: { pass: BJ_SYS_V.pass, cases: BJ_SYS_V.cases, exact: BJ_SYS_V.exact, demoCycles: BJ_SYS_V.demoCycles, demoMacs: BJ_SYS_V.demoMacs, demoC: BJ_SYS_V.demoC },
+    arbiterPuf: { pass: BJ_PUF_V.pass, uniqMean: BJ_PUF_V.measure.uniqMean, ones: BJ_PUF_V.measure.ones,
+      flips1: BJ_PUF_V.measure.flips1, flips4: BJ_PUF_V.measure.flips4, flips8: BJ_PUF_V.measure.flips8 },
+    markSweep: { pass: BJ_GC_V.pass, marked: BJ_GC_V.marked, swept: BJ_GC_V.swept,
+      alloc12Before: BJ_GC_V.alloc12Before, alloc12After: BJ_GC_V.alloc12After, markedDropped: BJ_GC_V.markedDropped },
+    counts: window.__countsBJ,
+    pass: BJ_SYS_V.pass && BJ_PUF_V.pass && BJ_GC_V.pass &&
+      !!$BJ("systolicCard") && !!$BJ("arbiterPufCard") && !!$BJ("markSweepCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="systolic-array"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="arbiter-puf"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="mark-sweep-gc"]')
+  };
+})();
+</script>
