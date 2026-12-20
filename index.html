@@ -45519,3 +45519,609 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   };
 })();
 </script>
+<style>
+/* ===== Round BK — LZ77, Merkle proof, buck converter ===== */
+.bk-wrap{overflow-x:auto}.bk-mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.bk-text{display:flex;flex-wrap:wrap;gap:3px;margin:10px 0}
+.bk-ch{border:1.4px solid var(--line2);border-radius:6px;padding:6px 0;width:30px;text-align:center;background:var(--panel);color:var(--ink)}
+.bk-ch small{display:block;font-size:10px;color:var(--muted)}
+.bk-ch.bk-win{background:var(--panel2)}.bk-ch.bk-match{border-color:var(--amber);background:var(--amber-soft);font-weight:700}
+.bk-ch.bk-next{border-color:var(--teal);font-weight:700}.bk-ch.bk-done{opacity:.55}
+.bk-tree{display:grid;grid-template-columns:repeat(8,minmax(74px,1fr));gap:6px;margin:10px 0;min-width:640px}
+.bk-node{border:1.5px solid var(--line2);border-radius:8px;padding:7px;background:var(--panel);color:var(--ink);text-align:center;font-size:12px;overflow-wrap:anywhere}
+.bk-node.bk-path{border-color:var(--amber);background:var(--amber-soft);font-weight:700}
+.bk-node.bk-bad{border-color:var(--red);color:var(--red);font-weight:700}
+.bk-node.bk-good{border-color:var(--green)}
+.bk-span2{grid-column:span 2}.bk-span4{grid-column:span 4}.bk-span8{grid-column:span 8}
+.bk-ok{color:var(--green);font-weight:700}.bk-bad-t{color:var(--red);font-weight:700}
+.bk-slider{width:min(420px,90%)}
+</style>
+<script>
+/* ================================================================
+   ROUND BK — three new labs (staged 2026-12-20, NOT published):
+   1) lz77-lab — dictionary compression: sliding search window,
+      (offset,length,next) triples, decode-back proof, bit count
+      against raw ASCII (Logic & Circuits, after arbiter-puf).
+   2) merkle-proof — 8 records hashed pairwise to a root; prove
+      one record with 3 sibling hashes; tamper record or sibling
+      and the recomputed root fails (Logic & Circuits, after LZ77).
+      Toy 32-bit FNV-1a hash, labelled as such: structure is the
+      lesson, collision resistance is not claimed.
+   3) buck-converter — breadboard project: PWM switch, inductor,
+      Schottky diode, capacitor; duty sets Vout near D x Vin,
+      ripple falls as capacitance rises; linear-regulator heat
+      contrast (Boards/Projects, card after proj-pwm).
+   Everything loads paused; controls locked until prediction.
+   ================================================================ */
+(function roundBK() {
+  const $BK = id => document.getElementById(id);
+  function jumpBK(id) { const el = id && $BK(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function clickMenuKeyBK(key) { const it = document.querySelector('#menuList .menu-item[data-key="' + key + '"]'); if (it) { it.click(); return true; } return false; }
+  function sayBK(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBK(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBK(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bkval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBK(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBK(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBK(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function bkRng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const escBK = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  /* ============ 1) LZ77 model ============
+     Search window 16 chars, max match 15, min match 2.
+     Token (offset,length,next); offset 0/length 0 = literal.
+     Fixed-width costing stated on the card: 4+4+8 = 16 bits/token
+     against 8 bits/char raw ASCII. Overlapping matches allowed,
+     as in real LZ77: the copy source may run into the lookahead. */
+  const BK_LZ_WIN = 16, BK_LZ_MAX = 15;
+  function bkLzEncode(text) {
+    const tokens = []; let pos = 0;
+    while (pos < text.length) {
+      let bestLen = 0, bestOff = 0;
+      const maxOff = Math.min(BK_LZ_WIN, pos);
+      for (let off = 1; off <= maxOff; off++) {
+        let len = 0;
+        while (len < BK_LZ_MAX && pos + len < text.length - 0 &&
+               text[pos + len] === text[pos + len - off]) len++;
+        if (len > bestLen) { bestLen = len; bestOff = off; }
+      }
+      if (bestLen >= 2 && pos + bestLen < text.length) {
+        tokens.push({ pos, offset: bestOff, length: bestLen, next: text[pos + bestLen] });
+        pos += bestLen + 1;
+      } else if (bestLen >= 2 && pos + bestLen === text.length) {
+        /* match runs to end of text: emit match with empty next */
+        tokens.push({ pos, offset: bestOff, length: bestLen, next: "" });
+        pos += bestLen;
+      } else {
+        tokens.push({ pos, offset: 0, length: 0, next: text[pos] });
+        pos += 1;
+      }
+    }
+    return tokens;
+  }
+  function bkLzDecode(tokens) {
+    let out = "";
+    tokens.forEach(t => {
+      for (let i = 0; i < t.length; i++) out += out[out.length - t.offset];
+      out += t.next;
+    });
+    return out;
+  }
+  const BK_LZ_PRESETS = {
+    classic: { label: "TOBEORNOT…", text: "TOBEORNOTTOBEORTOBEORNOT" },
+    repeat: { label: "ABABAB…", text: "ABABABABABABABAB" },
+    phrase: { label: "THE CAT…", text: "THE CAT THE CAT THE DOG" },
+    random: { label: "No repeats", text: "QWERTYUIOPASDFGH" }
+  };
+  function bkLzVerify() {
+    let cases = 0, exact = 0;
+    const rng = bkRng(20261220);
+    const alphabets = ["AB", "ABC", "TOBEORNOT ", "ABCDEFGHIJKLMNOPQRSTUVWXYZ "];
+    alphabets.forEach(alpha => {
+      for (let trial = 0; trial < 60; trial++) {
+        const n = 1 + Math.floor(rng() * 60);
+        let text = "";
+        /* bias toward repeats: sometimes copy an earlier slice */
+        while (text.length < n) {
+          if (text.length > 4 && rng() < 0.45) {
+            const start = Math.floor(rng() * text.length);
+            text += text.slice(start, start + 1 + Math.floor(rng() * 8));
+          } else text += alpha[Math.floor(rng() * alpha.length)];
+        }
+        text = text.slice(0, n);
+        cases++;
+        if (bkLzDecode(bkLzEncode(text)) === text) exact++;
+      }
+    });
+    const demo = bkLzEncode(BK_LZ_PRESETS.classic.text);
+    const demoOk = bkLzDecode(demo) === BK_LZ_PRESETS.classic.text;
+    return { cases, exact, demoTokens: demo.length, demoBits: demo.length * 16,
+      demoRaw: BK_LZ_PRESETS.classic.text.length * 8,
+      pass: exact === cases && demoOk };
+  }
+  const BK_LZ_V = bkLzVerify();
+
+  const lz = { answered: false, preset: "classic", step: 0, decoded: false };
+  const lzSec = document.createElement("section");
+  lzSec.className = "card stage-card"; lzSec.id = "lz77Card"; lzSec.style.marginTop = "16px";
+  lzSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · compression</span>' +
+    "<h2>LZ77 — the dictionary is the text itself</h2>" +
+    '<p class="what">Huffman coding exploits how <b>often</b> symbols occur; LZ77 exploits <b>repeated phrases</b>, and gzip combines both. The encoder slides a <b>16-character search window</b> over the text. At each position it looks back for the longest match and emits one triple <b>(offset, length, next symbol)</b>: “copy <i>length</i> characters from <i>offset</i> back, then this new character.” No match of 2 or more means a literal triple (0, 0, symbol). The decoder needs no dictionary table — the text it has already rebuilt <b>is</b> the dictionary, which is why a match may even overlap the lookahead (ABABAB… copies itself). Costing here is fixed-width and stated plainly: offset 4 bits + length 4 bits + next 8 bits = <b>16 bits per triple</b>, against 8 bits per raw ASCII character. A triple only pays when its match is long enough — run the no-repeats preset and watch compression <b>lose</b>.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Text:</span><span class="seg" role="group" aria-label="Text preset" id="bkL-presetSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bkL-step">Emit next triple</button>' +
+    '<button type="button" class="btn" id="bkL-run">Encode all</button>' +
+    '<button type="button" class="btn" id="bkL-decode">Decode triples back</button>' +
+    '<button type="button" class="btn" id="bkL-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bkL-state" aria-live="polite"></div>' +
+    '<div class="bk-text" id="bkL-text" aria-label="Text with search window, current match and next symbol highlighted"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bkL-table" aria-label="Emitted LZ77 triples and bit accounting"></table></div>' +
+    '<div class="decimal-line" id="bkL-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bkL-q"></span><span id="bkL-opts"></span>' +
+    '<button type="button" class="btn" id="bkL-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bkL-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — where fixed-width costing lies</summary>' +
+    "<p>Real LZ77-family coders (DEFLATE in gzip/zlib) do not spend 16 fixed bits per triple: lengths and offsets get variable-length Huffman codes, literals and lengths share one alphabet, and a flag distinguishes literal from match. That is the Huffman idea layered on top of the dictionary idea. The fixed-width model here is deliberately crude so the break-even match length is visible: at 16 bits a triple must cover at least 3 characters (match 2 + next) to beat raw ASCII, and longer matches are where the win lives. Window size is the other trade: a bigger window finds older phrases but costs more offset bits and more search time.</p></details>";
+  const pufElBK = $BK("arbiterPufCard");
+  if (pufElBK && pufElBK.parentNode) pufElBK.parentNode.insertBefore(lzSec, pufElBK.nextSibling);
+  else { const cv = $BK("circuitsView"); if (cv) cv.appendChild(lzSec); }
+
+  function lzRender() {
+    const text = BK_LZ_PRESETS[lz.preset].text;
+    const tokens = bkLzEncode(text);
+    const shown = tokens.slice(0, lz.step);
+    const cur = tokens[lz.step] || null;
+    let state;
+    if (!lz.step) state = "Encoder at position 0, window empty: the first symbols must go out as literals. Emit a triple.";
+    else if (cur) {
+      const t = shown[shown.length - 1];
+      state = "Emitted <b>(" + t.offset + ", " + t.length + ", " + (t.next === "" ? "∅" : escBK(t.next)) + ")</b>" +
+        (t.length ? " — copy " + t.length + " char(s) from " + t.offset + " back" : " — literal") +
+        ". Encoder now at position <b>" + cur.pos + "</b> of " + text.length + ".";
+    } else state = "<b>Encoded:</b> " + tokens.length + " triples for " + text.length + " characters. Now decode them back — the decoder only ever sees the triples.";
+    if (lz.decoded) {
+      const back = bkLzDecode(tokens);
+      state += "<br>Decoded: <span class=\"bk-mono\">" + escBK(back) + "</span> — " +
+        (back === text ? "<span class=\"bk-ok\">identical to the original ✓</span>" : "<span class=\"bk-bad-t\">MISMATCH ✗</span>");
+    }
+    lzSec.querySelector("#bkL-state").innerHTML = state;
+    const pos = cur ? cur.pos : text.length;
+    lzSec.querySelector("#bkL-text").innerHTML = text.split("").map((ch, i) => {
+      let cls = "bk-ch";
+      if (i < pos - BK_LZ_WIN) cls += " bk-done";
+      else if (i < pos) cls += " bk-win";
+      if (cur && cur.length && i >= cur.pos && i < cur.pos + cur.length) cls += " bk-match";
+      if (cur && i === cur.pos + cur.length) cls += " bk-next";
+      return '<span class="' + cls + '">' + escBK(ch === " " ? "␣" : ch) + "<small>" + i + "</small></span>";
+    }).join("");
+    const bits = shown.length * 16, raw = text.length * 8;
+    let html = "<tr><th>#</th><th>Triple (offset, length, next)</th><th>Covers</th><th>Bits so far</th></tr>";
+    shown.forEach((t, i) => {
+      html += "<tr><td>" + (i + 1) + '</td><td class="bk-mono">(' + t.offset + ", " + t.length + ", " +
+        (t.next === "" ? "∅" : escBK(t.next)) + ")</td><td>" + (t.length + (t.next === "" ? 0 : 1)) +
+        " char(s)</td><td>" + (i + 1) * 16 + "</td></tr>";
+    });
+    html += '<tr><td class="bcx-rowlab" colspan="2">Total: ' + shown.length + " of " + tokens.length +
+      " triples</td><td>" + text.length + " chars raw = " + raw + " bits</td><td><b>" + bits + " bits</b>" +
+      (lz.step === tokens.length ? (bits < raw ? ' — saved ' + (raw - bits) + " bits (" + Math.round(100 * (raw - bits) / raw) + "%)" : ' — <span class="bk-bad-t">larger than raw: no repeats to exploit</span>') : "") +
+      "</td></tr>";
+    lzSec.querySelector("#bkL-table").innerHTML = html;
+    lzSec.querySelector("#bkL-verify").innerHTML =
+      "Load-time check: encode→decode round-trip exact on <b>" + BK_LZ_V.exact + "/" + BK_LZ_V.cases +
+      "</b> seeded texts (repeat-biased, 4 alphabets). Classic preset: " + BK_LZ_V.demoTokens +
+      " triples = " + BK_LZ_V.demoBits + " bits against " + BK_LZ_V.demoRaw + " raw.";
+    const dis = !lz.answered;
+    lzSec.querySelectorAll("#bkL-presetSeg button").forEach(b => { b.disabled = dis; });
+    ["bkL-step", "bkL-run", "bkL-decode", "bkL-reset"].forEach(id => { lzSec.querySelector("#" + id).disabled = dis; });
+  }
+  segBK(lzSec.querySelector("#bkL-presetSeg"),
+    Object.keys(BK_LZ_PRESETS).map(k => ({ v: k, label: BK_LZ_PRESETS[k].label })), "classic",
+    v => { lz.preset = v; lz.step = 0; lz.decoded = false; lzRender(); });
+  lzSec.querySelector("#bkL-step").addEventListener("click", () => {
+    const n = bkLzEncode(BK_LZ_PRESETS[lz.preset].text).length;
+    if (lz.step < n) lz.step++; lzRender();
+  });
+  lzSec.querySelector("#bkL-run").addEventListener("click", () => {
+    lz.step = bkLzEncode(BK_LZ_PRESETS[lz.preset].text).length; lzRender();
+  });
+  lzSec.querySelector("#bkL-decode").addEventListener("click", () => {
+    lz.step = bkLzEncode(BK_LZ_PRESETS[lz.preset].text).length; lz.decoded = true; lzRender();
+  });
+  lzSec.querySelector("#bkL-reset").addEventListener("click", () => { lz.step = 0; lz.decoded = false; lzRender(); });
+  askQuizBK(lzSec, "bkL", [
+    { q: "Predict first: at 16 bits per triple against 8 bits per raw character, what is the shortest match that pays for itself?",
+      opts: ["Match length 1", "Match length 2 (covers 3 characters with the next symbol: 24 raw bits for 16)", "Any match pays"],
+      a: 1, why: "A triple covers length+1 characters. Length 2 covers 3 characters = 24 raw bits for 16 spent. A literal triple spends 16 bits to send 1 character — pure overhead, paid only to seed the window." },
+    { q: "Predict first: the text is ABABABAB… and the encoder is at position 2 with window “AB”. What triple comes out?",
+      opts: ["(2, 6, ∅) — the copy overlaps into the lookahead and still works", "(2, 2, A) — matches may not overlap", "Literals only — AB is too short"],
+      a: 0, why: "The decoder copies character by character from 2 back; each character it writes becomes source for the next. Overlap is legal LZ77 and is exactly how runs and short periods compress." },
+    { q: "Predict first: why does the decoder need no dictionary table sent with the triples?",
+      opts: ["It guesses", "The already-decoded prefix is the dictionary; offsets point into it", "The triples contain the whole text"],
+      a: 1, why: "Encoder and decoder build the same prefix. An offset means the same thing on both sides because both hold identical history — that shared history is the entire trick." }
+  ], lz, lzRender);
+  lzRender();
+
+  /* ============ 2) Merkle inclusion proof ============
+     Toy hash: FNV-1a 32-bit, 8 hex digits. Structure identical to
+     real Merkle trees; collision resistance is NOT claimed. */
+  function bkHash(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return ("0000000" + h.toString(16)).slice(-8);
+  }
+  const BK_MK_RECORDS = ["Ada: 50", "Bola: 75", "Chen: 20", "Dara: 90",
+                         "Efe: 35", "Femi: 60", "Gita: 45", "Hana: 80"];
+  function bkMerkle(records) {
+    const levels = [records.map(r => bkHash("leaf:" + r))];
+    while (levels[levels.length - 1].length > 1) {
+      const prev = levels[levels.length - 1], next = [];
+      for (let i = 0; i < prev.length; i += 2) next.push(bkHash("node:" + prev[i] + prev[i + 1]));
+      levels.push(next);
+    }
+    return levels;
+  }
+  function bkProof(levels, leaf) {
+    const proof = []; let idx = leaf;
+    for (let l = 0; l < levels.length - 1; l++) {
+      const sib = idx % 2 === 0 ? idx + 1 : idx - 1;
+      proof.push({ hash: levels[l][sib], side: idx % 2 === 0 ? "right" : "left", level: l, sibIndex: sib });
+      idx = Math.floor(idx / 2);
+    }
+    return proof;
+  }
+  function bkVerifyProof(record, proof, root) {
+    let h = bkHash("leaf:" + record);
+    const steps = [h];
+    proof.forEach(p => {
+      h = p.side === "right" ? bkHash("node:" + h + p.hash) : bkHash("node:" + p.hash + h);
+      steps.push(h);
+    });
+    return { steps, root: h, ok: h === root };
+  }
+  function bkMerkleVerify() {
+    const levels = bkMerkle(BK_MK_RECORDS);
+    const root = levels[levels.length - 1][0];
+    let proofsOk = 0, tamperCaught = 0, sibCaught = 0;
+    BK_MK_RECORDS.forEach((r, i) => {
+      const proof = bkProof(levels, i);
+      if (bkVerifyProof(r, proof, root).ok && proof.length === 3) proofsOk++;
+      if (!bkVerifyProof(r.replace(/\d+/, "999"), proof, root).ok) tamperCaught++;
+      const badProof = proof.map((p, j) => j === 0 ? { hash: bkHash("forged"), side: p.side } : p);
+      if (!bkVerifyProof(r, badProof, root).ok) sibCaught++;
+    });
+    return { root, proofsOk, tamperCaught, sibCaught,
+      pass: proofsOk === 8 && tamperCaught === 8 && sibCaught === 8 };
+  }
+  const BK_MK_V = bkMerkleVerify();
+
+  const mk = { answered: false, leaf: 2, stage: 0, tamperRecord: false, tamperSibling: false };
+  const mkSec = document.createElement("section");
+  mkSec.className = "card stage-card"; mkSec.id = "merkleCard"; mkSec.style.marginTop = "16px";
+  mkSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · hashing &amp; proofs</span>' +
+    "<h2>Merkle tree — prove one record, hold only the root</h2>" +
+    '<p class="what">Eight records are hashed pairwise up to a single <b>root hash</b>. A verifier who trusts only that root can still check one record: the prover supplies the record plus the <b>3 sibling hashes</b> on its path to the root, and the verifier recomputes upward. Match means the record sits in the committed set — without the verifier holding, or the prover sending, the other seven records. This is the mechanism under certificate transparency logs and blockchain block headers. Change the record, or forge one sibling, and the recomputed root <b>fails to match</b>: try both. Honest label: the hash here is toy 32-bit FNV-1a so hashes fit on screen; real systems use SHA-256. The tree structure and proof logic are the real thing; collision resistance is not claimed for the toy.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Prove record:</span><span class="seg" role="group" aria-label="Record to prove" id="bkM-leafSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bkM-step">Verify one level up</button>' +
+    '<button type="button" class="btn" id="bkM-run">Verify to root</button>' +
+    '<button type="button" class="btn" id="bkM-tamperRec">Tamper record</button>' +
+    '<button type="button" class="btn" id="bkM-tamperSib">Forge a sibling</button>' +
+    '<button type="button" class="btn" id="bkM-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bkM-state" aria-live="polite"></div>' +
+    '<div class="bk-wrap"><div class="bk-tree" id="bkM-tree" aria-label="Merkle tree of eight records with proof path highlighted"></div></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bkM-table" aria-label="Inclusion proof steps"></table></div>' +
+    '<div class="decimal-line" id="bkM-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bkM-q"></span><span id="bkM-opts"></span>' +
+    '<button type="button" class="btn" id="bkM-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bkM-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — proof size and what the root commits to</summary>' +
+    "<p>Proof size grows as log2(n): 8 records need 3 siblings, a million records need 20. The root commits to the whole ordered set — reorder two records and the root changes, so the proof also pins position. What it does not prove: that the record is true in the world, only that it is the record the root was built over. Trust moves to whoever published the root (a transparency log, a block header chain), which is why those systems make root publication public and append-only. Domain separation matters too: leaves and internal nodes are hashed with different prefixes here (leaf:/node:) so a leaf hash cannot be passed off as an internal node — real designs do the same.</p></details>";
+  lzSec.parentNode.insertBefore(mkSec, lzSec.nextSibling);
+
+  function mkRender() {
+    const levels = bkMerkle(BK_MK_RECORDS);
+    const root = levels[levels.length - 1][0];
+    const proof = bkProof(levels, mk.leaf);
+    const record = mk.tamperRecord ? BK_MK_RECORDS[mk.leaf].replace(/\d+/, "999") : BK_MK_RECORDS[mk.leaf];
+    const useProof = proof.map((p, j) => (mk.tamperSibling && j === 0)
+      ? { hash: bkHash("forged"), side: p.side, level: p.level, sibIndex: p.sibIndex } : p);
+    const ver = bkVerifyProof(record, useProof, root);
+    const pathIdx = []; let idx = mk.leaf;
+    for (let l = 0; l < levels.length; l++) { pathIdx.push({ level: l, index: idx }); idx = Math.floor(idx / 2); }
+    const onPath = (l, i) => pathIdx.some(p => p.level === l && p.index === i);
+    const isSib = (l, i) => proof.some(p => p.level === l && p.sibIndex === i);
+    let tree = "";
+    for (let l = levels.length - 1; l >= 0; l--) {
+      const span = l === 3 ? " bk-span8" : l === 2 ? " bk-span4" : l === 1 ? " bk-span2" : "";
+      levels[l].forEach((h, i) => {
+        const reached = mk.stage >= l;
+        let cls = "bk-node" + span;
+        if (onPath(l, i) && reached) cls += (l === 3 ? (ver.ok ? " bk-good" : " bk-bad") : " bk-path");
+        else if (isSib(l, i)) cls += " bk-path";
+        const label = l === 3 ? "ROOT" : l === 0 ? escBK(BK_MK_RECORDS[i]) : "node";
+        tree += '<div class="' + cls + '">' + label + '<br><span class="bk-mono">' + h + "</span>" +
+          (isSib(l, i) ? "<br>sibling in proof" : "") + "</div>";
+      });
+    }
+    mkSec.querySelector("#bkM-tree").innerHTML = tree;
+    let state;
+    if (mk.stage === 0) state = "Proving <b>" + escBK(record) + "</b> against trusted root <span class=\"bk-mono\">" + root + "</span>. Proof = 3 sibling hashes. Step upward.";
+    else if (mk.stage < 3) state = "Level " + mk.stage + " recomputed: <span class=\"bk-mono\">" + ver.steps[mk.stage] + "</span>. One sibling hash consumed per level.";
+    else state = ver.ok
+      ? "<span class=\"bk-ok\">Recomputed root matches the trusted root ✓</span> — " + escBK(record) + " is in the committed set, proven with 3 hashes, other records never sent."
+      : "<span class=\"bk-bad-t\">Recomputed root " + ver.root + " ≠ trusted root " + root + " ✗</span> — " +
+        (mk.tamperRecord ? "the tampered record hashes differently at the leaf, and every level above inherits the difference." : "the forged sibling poisons its level, and every level above inherits the difference.");
+    mkSec.querySelector("#bkM-state").innerHTML = state;
+    let html = "<tr><th>Step</th><th>Verifier computes</th><th>Hash</th></tr>";
+    html += '<tr><td>Leaf</td><td class="bk-mono">H(leaf:' + escBK(record) + ')</td><td class="bk-mono">' + ver.steps[0] + "</td></tr>";
+    useProof.forEach((p, j) => {
+      html += "<tr><td>Level " + (j + 1) + '</td><td class="bk-mono">' +
+        (p.side === "right" ? "H(node: mine + sibling " + p.hash + ")" : "H(node: sibling " + p.hash + " + mine)") +
+        '</td><td class="bk-mono">' + (mk.stage > j ? ver.steps[j + 1] : "—") + "</td></tr>";
+    });
+    html += '<tr><td class="bcx-rowlab">Trusted root</td><td class="bk-mono" colspan="2">' + root + "</td></tr>";
+    mkSec.querySelector("#bkM-table").innerHTML = html;
+    mkSec.querySelector("#bkM-verify").innerHTML =
+      "Load-time check: all <b>" + BK_MK_V.proofsOk + "/8</b> inclusion proofs verify with 3 siblings; tampered records caught <b>" +
+      BK_MK_V.tamperCaught + "/8</b>; forged first siblings caught <b>" + BK_MK_V.sibCaught + "/8</b>. Root <span class=\"bk-mono\">" + BK_MK_V.root + "</span>.";
+    const dis = !mk.answered;
+    mkSec.querySelectorAll("#bkM-leafSeg button").forEach(b => { b.disabled = dis; });
+    ["bkM-step", "bkM-run", "bkM-tamperRec", "bkM-tamperSib", "bkM-reset"].forEach(id => { mkSec.querySelector("#" + id).disabled = dis; });
+    mkSec.querySelector("#bkM-tamperRec").textContent = mk.tamperRecord ? "Restore record" : "Tamper record";
+    mkSec.querySelector("#bkM-tamperSib").textContent = mk.tamperSibling ? "Restore sibling" : "Forge a sibling";
+  }
+  segBK(mkSec.querySelector("#bkM-leafSeg"),
+    BK_MK_RECORDS.map((r, i) => ({ v: i, label: r.split(":")[0] })), mk.leaf,
+    v => { mk.leaf = Number(v); mk.stage = 0; mkRender(); });
+  mkSec.querySelector("#bkM-step").addEventListener("click", () => { if (mk.stage < 3) mk.stage++; mkRender(); });
+  mkSec.querySelector("#bkM-run").addEventListener("click", () => { mk.stage = 3; mkRender(); });
+  mkSec.querySelector("#bkM-tamperRec").addEventListener("click", () => { mk.tamperRecord = !mk.tamperRecord; mk.stage = 3; mkRender(); });
+  mkSec.querySelector("#bkM-tamperSib").addEventListener("click", () => { mk.tamperSibling = !mk.tamperSibling; mk.stage = 3; mkRender(); });
+  mkSec.querySelector("#bkM-reset").addEventListener("click", () => { mk.stage = 0; mk.tamperRecord = false; mk.tamperSibling = false; mkRender(); });
+  askQuizBK(mkSec, "bkM", [
+    { q: "Predict first: 8 records, prove one. How many sibling hashes does the proof carry?",
+      opts: ["7 — all the others", "3 — one per tree level, log2(8)", "1 — just the root"],
+      a: 1, why: "Each level needs exactly the sibling of the node on your path. Levels = log2(8) = 3. A million records would need only 20." },
+    { q: "Predict first: the prover tampers the record amount but keeps the honest siblings. Where does verification fail?",
+      opts: ["It passes — siblings are what matter", "Leaf hash differs, so every recomputed level differs and the root mismatches", "Only if the root is also changed"],
+      a: 1, why: "The leaf hash is the seed of the whole recomputation. One changed digit avalanches upward; the final comparison against the trusted root catches it." },
+    { q: "Predict first: what does a matching root actually prove?",
+      opts: ["The record is true in the world", "This exact record, at this position, is in the set the root was built over", "Nobody else holds the records"],
+      a: 1, why: "Membership and position in a committed set — nothing about real-world truth. Trust sits with whoever published the root, which is why transparency systems publish roots publicly." }
+  ], mk, mkRender);
+  mkRender();
+
+  /* ============ 3) Buck converter ============
+     Ideal continuous-conduction model, stated on the card:
+     Vout = D x Vin; inductor ripple dI = (Vin-Vout) D / (L f);
+     output ripple dV = dI / (8 f C). Linear contrast: the dropped
+     voltage times load current burned as heat. Buck loss shown as
+     a stated 8% model allowance, not a measurement. */
+  const BK_BUCK = { vin: 12, f: 50000, L: 100e-6, rLoad: 10 };
+  function bkBuckCalc(duty, capUF) {
+    const vout = duty * BK_BUCK.vin;
+    const iout = vout / BK_BUCK.rLoad;
+    const dI = (BK_BUCK.vin - vout) * duty / (BK_BUCK.L * BK_BUCK.f);
+    const dV = dI / (8 * BK_BUCK.f * capUF * 1e-6);
+    const pOut = vout * iout;
+    const linearLoss = (BK_BUCK.vin - vout) * iout;
+    const buckLoss = 0.08 * pOut;
+    return { vout, iout, dI, dV, pOut, linearLoss, buckLoss,
+      linearEff: pOut / (pOut + linearLoss), buckEff: pOut / (pOut + buckLoss) };
+  }
+  function bkBuckVerify() {
+    let cases = 0, ok = 0;
+    [0.1, 0.25, 0.42, 0.5, 0.75, 0.9].forEach(d => {
+      const caps = [47, 220, 1000].map(c => bkBuckCalc(d, c));
+      cases++;
+      if (Math.abs(caps[0].vout - d * 12) < 1e-9 &&
+          caps[0].dV > caps[1].dV && caps[1].dV > caps[2].dV &&
+          caps[0].linearLoss > caps[0].buckLoss) ok++;
+    });
+    const demo = bkBuckCalc(0.42, 220);
+    return { cases, ok, demoVout: demo.vout, demoRippleMV: demo.dV * 1000,
+      pass: ok === cases && Math.abs(demo.vout - 5.04) < 1e-9 };
+  }
+  const BK_BUCK_V = bkBuckVerify();
+
+  const buck = { answered: false, duty: 42, cap: 220 };
+  const buckSec = document.createElement("article");
+  buckSec.className = "card proj-card"; buckSec.id = "buckCard";
+  buckSec.innerHTML =
+    '<div class="proj-head"><h2>Project · Buck converter — switch, do not resist</h2><span class="badge">Intermediate</span></div>' +
+    '<p class="what">A linear regulator (the 7805 in the components library) drops voltage by <b>burning the difference as heat</b>: 12 V to 5 V at 0.5 A wastes 3.5 W. A buck converter instead <b>switches</b>: a MOSFET chops the input with PWM, an <b>inductor</b> resists current change and stores energy while the switch is on, a <b>Schottky diode</b> gives that current a path while the switch is off, and a <b>capacitor</b> smooths what is left. Output settles near <b>duty × input</b> — the PWM dimmer average, made into a power supply. Slide the duty cycle, then change capacitance and watch ripple shrink. Model stated plainly: ideal continuous conduction, Vout = D × Vin, ripple ΔV = ΔI/(8fC) with L = 100 µH, f = 50 kHz, 10 Ω load; buck loss shown as an 8%-of-output allowance, not a bench measurement.</p>' +
+    '<div class="lab-row"><label>Duty cycle <b class="bk-mono" id="bkB-dutyVal">42%</b> ' +
+    '<input type="range" class="bk-slider" id="bkB-duty" min="10" max="90" value="42" aria-label="PWM duty cycle percent"></label></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Output capacitor:</span><span class="seg" role="group" aria-label="Output capacitance" id="bkB-capSeg"></span></div>' +
+    '<div class="seq-state" id="bkB-state" aria-live="polite"></div>' +
+    '<div class="schematic-box" id="bkB-box"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bkB-table" aria-label="Buck converter against linear regulator at the same output"></table></div>' +
+    '<p class="proj-parts"><b>You need:</b> 12 V bench supply (current-limited), logic-level N-MOSFET, 100 µH inductor rated above load current, Schottky diode (1N5819 class), 220 µF electrolytic + 100 nF ceramic, 10 Ω power resistor load, PWM source (Arduino D9 or 555), breadboard, multimeter. Low voltage only — never mains.</p>' +
+    '<details><summary>Before you power it — pin and polarity check</summary>' +
+    "<p>1) MOSFET: gate from PWM through ~100 Ω, drain to 12 V, source to the switch node. Confirm pin order from your part's datasheet — packages differ. 2) Inductor from switch node to output; diode anode to GND, cathode (band) to switch node — reversed diode is a short. 3) Capacitor + to output, − stripe to GND; reversed electrolytic can vent. 4) Common ground: supply, PWM source, diode, capacitor, load. 5) Current-limit the supply first, load connected before power, and measure Vout before trusting duty math. Breadboard contacts and thin jumpers limit current — this is a demonstration at modest load, not a charger.</p></details>" +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bkB-q"></span><span id="bkB-opts"></span>' +
+    '<button type="button" class="btn" id="bkB-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bkB-fb" aria-live="polite"></div></div>' +
+    '<p class="proj-teaches"><b>Teaches:</b> duty cycle as voltage control, inductor current continuity, diode freewheeling, ripple against capacitance, switching efficiency against linear heat.</p>' +
+    '<div class="decimal-line" id="bkB-verify" aria-live="polite"></div>';
+  const pwmElBK = $BK("proj-pwm");
+  if (pwmElBK && pwmElBK.parentNode) pwmElBK.parentNode.insertBefore(buckSec, pwmElBK.nextSibling);
+  else { const ap = $BK("advProjects"); if (ap) ap.appendChild(buckSec); }
+
+  function buckRender() {
+    const d = buck.duty / 100;
+    const c = bkBuckCalc(d, buck.cap);
+    buckSec.querySelector("#bkB-dutyVal").textContent = buck.duty + "%";
+    buckSec.querySelector("#bkB-state").innerHTML =
+      "Duty <b>" + buck.duty + "%</b> of 12 V → Vout ≈ <b>" + c.vout.toFixed(2) + " V</b> into 10 Ω (" +
+      c.iout.toFixed(2) + " A). Inductor ripple ΔI = " + c.dI.toFixed(2) + " A; output ripple ≈ <b>" +
+      (c.dV * 1000).toFixed(1) + " mV</b> with " + buck.cap + " µF. " +
+      (Math.abs(c.vout - 5) < 0.3 ? "That is the 5 V rail the 7805 would make — compare the heat row below." :
+       "Slide toward 42% for a 5 V rail.");
+    /* waveform: switch node (chopped) + output with ripple, exaggerated */
+    const W = 640, H = 170, cycles = 4, cw = W / cycles;
+    let sw = "", out = "";
+    const yTop = 18, yBot = 78, yOut = 128;
+    for (let k = 0; k < cycles; k++) {
+      const x0 = k * cw, x1 = x0 + cw * d, x2 = x0 + cw;
+      sw += "M" + x0 + " " + yTop + " H" + x1 + " V" + yBot + " H" + x2 + " ";
+    }
+    const amp = Math.min(26, 4 + c.dV * 900);
+    for (let x = 0; x <= W; x += 8) {
+      const ph = (x / cw) % 1;
+      const tri = ph < d ? ph / Math.max(d, 0.01) : 1 - (ph - d) / Math.max(1 - d, 0.01);
+      out += (x === 0 ? "M" : "L") + x + " " + (yOut - (tri - 0.5) * amp).toFixed(1) + " ";
+    }
+    buckSec.querySelector("#bkB-box").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;height:auto" role="img" aria-label="Switch node PWM waveform above, smoothed output voltage with ripple below">' +
+      '<path d="' + sw + '" fill="none" stroke="var(--amber)" stroke-width="2.4"/>' +
+      '<path d="' + out + '" fill="none" stroke="var(--teal)" stroke-width="2.4"/>' +
+      '<text x="6" y="14" font-size="12" fill="var(--ink)">switch node: 12 V chopped at ' + buck.duty + '% duty</text>' +
+      '<text x="6" y="' + (H - 6) + '" font-size="12" fill="var(--ink)">output: ' + c.vout.toFixed(2) + ' V, ripple ' + (c.dV * 1000).toFixed(1) + ' mV (exaggerated)</text></svg>';
+    buckSec.querySelector("#bkB-table").innerHTML =
+      "<tr><th></th><th>Buck (switching)</th><th>Linear regulator</th></tr>" +
+      "<tr><td class=\"bcx-rowlab\">Output</td><td>" + c.vout.toFixed(2) + " V, " + c.iout.toFixed(2) + " A</td><td>same</td></tr>" +
+      "<tr><td class=\"bcx-rowlab\">Loss as heat</td><td>≈" + c.buckLoss.toFixed(2) + " W (8% model allowance)</td><td>" + c.linearLoss.toFixed(2) + " W = (12 − " + c.vout.toFixed(2) + ") × " + c.iout.toFixed(2) + "</td></tr>" +
+      "<tr><td class=\"bcx-rowlab\">Efficiency</td><td>≈" + Math.round(c.buckEff * 100) + "%</td><td>" + Math.round(c.linearEff * 100) + "%</td></tr>" +
+      "<tr><td class=\"bcx-rowlab\">Ripple</td><td>" + (c.dV * 1000).toFixed(1) + " mV at " + buck.cap + " µF — bigger C, smaller ripple</td><td>near zero; quiet is the linear part's one win</td></tr>";
+    buckSec.querySelector("#bkB-verify").innerHTML =
+      "Load-time check: Vout = D × 12 V and ripple strictly falling across 47/220/1000 µF at <b>" +
+      BK_BUCK_V.ok + "/" + BK_BUCK_V.cases + "</b> duty points; 42% gives " + BK_BUCK_V.demoVout.toFixed(2) +
+      " V with " + BK_BUCK_V.demoRippleMV.toFixed(1) + " mV ripple at 220 µF.";
+    const dis = !buck.answered;
+    buckSec.querySelector("#bkB-duty").disabled = dis;
+    buckSec.querySelectorAll("#bkB-capSeg button").forEach(b => { b.disabled = dis; });
+  }
+  segBK(buckSec.querySelector("#bkB-capSeg"),
+    [47, 220, 1000].map(v => ({ v, label: v + " µF" })), 220,
+    v => { buck.cap = Number(v); buckRender(); });
+  buckSec.querySelector("#bkB-duty").addEventListener("input", e => { buck.duty = Number(e.target.value); buckRender(); });
+  askQuizBK(buckSec, "bkB", [
+    { q: "Predict first: 12 V in, you want about 5 V out. What duty cycle?",
+      opts: ["About 42% — Vout ≈ duty × Vin", "About 58%", "Duty does not set voltage, capacitance does"],
+      a: 0, why: "The inductor-capacitor pair averages the chopped input: Vout ≈ D × Vin = 0.42 × 12 ≈ 5.0 V. Capacitance sets ripple around that average, not the average." },
+    { q: "Predict first: switch turns off. Inductor current was flowing to the load. What happens?",
+      opts: ["It stops instantly", "The diode conducts and inductor current keeps flowing, decaying slowly", "It reverses into the supply"],
+      a: 1, why: "Inductor current cannot change instantly. The Schottky diode is the freewheel path: stored magnetic energy keeps feeding the load while the switch is off. No diode, and the inductor makes a voltage spike instead." },
+    { q: "Predict first: same 5 V, 0.5 A output. Why does the linear regulator need a heatsink and the buck mostly does not?",
+      opts: ["Linear burns (12−5) × 0.5 = 3.5 W as heat; the buck transfers energy by switching, losing only a small fraction", "The buck creates energy", "Heatsinks are decorative"],
+      a: 0, why: "Resisting the drop turns it into heat, watt for watt. Switching stores and releases energy in the inductor; losses are switch/diode imperfections, an order smaller — which is why every efficient supply switches." }
+  ], buck, buckRender);
+  buckRender();
+
+  /* ---- menu registration + counts ---- */
+  function addMenuItemBK(groupName, afterKey, spec) {
+    const list = $BK("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BK("menuPanel"); if (p) p.hidden = true; const mb = $BK("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  addMenuItemBK("Logic & Circuits", "arbiter-puf", {
+    key: "lz77-lab", label: "LZ77 — the dictionary is the text itself",
+    hint: "Slide a search window, emit (offset, length, next) triples for repeated phrases, decode them back and count bits against raw ASCII",
+    search: "lz77 dictionary compression sliding window offset length triple deflate gzip zlib huffman repeated phrase encode decode bits simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBK("lz77Card"); }
+  });
+  addMenuItemBK("Logic & Circuits", "lz77-lab", {
+    key: "merkle-proof", label: "Merkle tree — prove one record, hold only the root",
+    hint: "Hash eight records pairwise to a root, prove one with three sibling hashes, tamper the record or forge a sibling and watch the root fail",
+    search: "merkle tree inclusion proof root hash sibling certificate transparency blockchain tamper verify membership fnv sha256 security simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBK("merkleCard"); }
+  });
+  addMenuItemBK("Boards, Modulation & Projects", "proj-pwm", {
+    key: "buck-converter", label: "Buck converter — switch, do not resist",
+    hint: "Breadboard project: PWM MOSFET, inductor, Schottky diode and capacitor settle near duty x input with ripple shrinking as capacitance rises, against linear-regulator heat",
+    search: "buck converter step down switching regulator pwm mosfet inductor diode freewheel ripple duty cycle efficiency linear regulator 7805 breadboard project power supply simulator lab",
+    level: "intermediate", go: () => { setTopArea("advanced"); syncRail("advanced"); const pb = document.querySelector('#advPicker [data-adv="projects"]'); if (pb) pb.click(); jumpBK("buckCard"); }
+  });
+  (function rebuildCountsBK() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBK = { total, counts };
+  })();
+  try {
+    window.__lz77Check = BK_LZ_V;
+    window.__merkleCheck = BK_MK_V;
+    window.__buckCheck = BK_BUCK_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBKSelfTest = {
+    lz77: { pass: BK_LZ_V.pass, cases: BK_LZ_V.cases, exact: BK_LZ_V.exact,
+      demoTokens: BK_LZ_V.demoTokens, demoBits: BK_LZ_V.demoBits, demoRaw: BK_LZ_V.demoRaw },
+    merkle: { pass: BK_MK_V.pass, root: BK_MK_V.root, proofsOk: BK_MK_V.proofsOk,
+      tamperCaught: BK_MK_V.tamperCaught, sibCaught: BK_MK_V.sibCaught },
+    buck: { pass: BK_BUCK_V.pass, cases: BK_BUCK_V.cases, ok: BK_BUCK_V.ok,
+      demoVout: BK_BUCK_V.demoVout, demoRippleMV: BK_BUCK_V.demoRippleMV },
+    counts: window.__countsBK,
+    pass: BK_LZ_V.pass && BK_MK_V.pass && BK_BUCK_V.pass &&
+      !!$BK("lz77Card") && !!$BK("merkleCard") && !!$BK("buckCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="lz77-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="merkle-proof"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="buck-converter"]')
+  };
+})();
+</script>
