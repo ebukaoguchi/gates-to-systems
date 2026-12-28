@@ -11,19 +11,19 @@
 <link rel="icon" type="image/svg+xml" href="icon.svg" />
 <title>From Gates to Systems — Interactive Digital Logic & Computer Systems</title>
 <meta name="author" content="Ebuka Philip Oguchi">
-<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 315 activities." />
+<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
 <link rel="canonical" href="https://fromgatestosystems.com/" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="From Gates to Systems" />
 <meta property="og:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 315 activities." />
+<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
 <meta property="og:url" content="https://fromgatestosystems.com/" />
 <meta property="og:image" content="https://fromgatestosystems.com/icon-512.png" />
 <meta property="og:image:width" content="512" />
 <meta property="og:image:height" content="512" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 315 activities." />
+<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
 <meta name="twitter:image" content="https://fromgatestosystems.com/icon-512.png" />
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -46162,5 +46162,842 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
       !!document.querySelector('#menuList .menu-item[data-key="merkle-proof"]') &&
       !!document.querySelector('#menuList .menu-item[data-key="buck-converter"]')
   };
+})();
+</script>
+<style>
+/* ===== Round BL — HyperLogLog, quadtree, LDPC belief propagation ===== */
+.bl-regs{display:flex;flex-wrap:wrap;gap:3px;margin:10px 0}
+.bl-reg{border:1.2px solid var(--line2);border-radius:5px;width:26px;padding:3px 0;text-align:center;background:var(--panel);color:var(--muted);font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.bl-reg-on{background:var(--amber-soft);color:var(--ink);font-weight:700}
+.bl-reg-last{border-color:var(--teal);box-shadow:0 0 0 1.5px var(--teal)}
+.bl-qtbox{max-width:560px;margin:10px 0}
+.bl-qtbox svg{width:100%;height:auto;display:block;background:var(--panel2);border:1.4px solid var(--line2);border-radius:8px;cursor:crosshair}
+.bl-qtcell{fill:none;stroke:var(--line2);stroke-width:.35}
+.bl-qtdot{fill:var(--slate-wire)}
+.bl-qthit{fill:var(--green);stroke:var(--panel);stroke-width:.4}
+.bl-qtrect{fill:var(--amber-soft);fill-opacity:.45;stroke:var(--amber);stroke-width:.7;stroke-dasharray:2.2 1.4}
+.bl-ldbox{overflow-x:auto;margin:10px 0}
+.bl-ldedge{stroke:var(--line2);stroke-width:.8;opacity:.55}
+.bl-ldvar{fill:var(--teal);stroke:var(--teal);stroke-width:1}
+.bl-ldwrong{fill:var(--red);stroke:var(--red);stroke-width:2.2}
+.bl-ldpass{fill:var(--green)}
+.bl-ldfail{fill:var(--red)}
+.bl-ldbit{font-size:8.5px;text-anchor:middle;fill:#fff;font-weight:700;pointer-events:none}
+</style>
+<script>
+/* ================================================================
+   ROUND BL — three new labs (staged 2026-12-28, NOT published):
+   1) hyperloglog-lab — distinct-count sketch: p index bits,
+      rho registers, harmonic-mean estimate with LinearCounting
+      small-range correction, duplicate invariance, merge by
+      register-wise max (Logic & Circuits, after merkle-proof).
+   2) quadtree-lab — point quadtree, capacity subdivision,
+      range query with subtree pruning counted against brute
+      force; click map to insert (after HyperLogLog).
+   3) ldpc-bp-lab — (3,~6) LDPC, n=48/m=24, 4-cycle-avoiding
+      greedy construction, GF(2) nullspace encoding, BPSK+AWGN
+      LLRs, sum-product belief propagation to syndrome zero;
+      noise slider crosses the decoding threshold (after quadtree).
+   Everything loads paused; controls locked until prediction.
+   ================================================================ */
+(function roundBL() {
+  const $BL = id => document.getElementById(id);
+  function jumpBL(id) { const el = id && $BL(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function sayBL(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBL(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBL(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.blval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBL(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBL(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBL(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function addMenuItemBL(groupName, afterKey, spec) {
+    const list = $BL("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BL("menuPanel"); if (p) p.hidden = true; const mb = $BL("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+
+  function blRng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function blGauss(rng) { /* Box-Muller */
+    let u = 0; while (!u) u = rng();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rng());
+  }
+
+  /* ============ 1) HyperLogLog model ============
+     p index bits -> m = 2^p registers. Register keeps the largest
+     rho (position of first 1-bit) seen in the remaining hash bits.
+     Estimator: alpha_m * m^2 / sum(2^-M[j]), with LinearCounting
+     small-range correction when many registers are still zero. */
+  function blHash32(x) {
+    let h = (x + 0x9E3779B9) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x21f0aaad) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 0x735a2d97) >>> 0;
+    return (h ^ (h >>> 15)) >>> 0;
+  }
+  function blHllNew(p) { return { p, m: 1 << p, reg: new Array(1 << p).fill(0) }; }
+  function blHllAdd(sk, id) {
+    const h = blHash32(id >>> 0);
+    const idx = h >>> (32 - sk.p);
+    let w = (h << sk.p) >>> 0, rho = 1;
+    while (rho <= 32 - sk.p && !(w & 0x80000000)) { w = (w << 1) >>> 0; rho++; }
+    if (rho > sk.reg[idx]) sk.reg[idx] = rho;
+    return idx;
+  }
+  function blHllEstimate(sk) {
+    const m = sk.m;
+    const alpha = sk.p === 4 ? 0.673 : sk.p === 5 ? 0.697 : sk.p === 6 ? 0.709
+      : 0.7213 / (1 + 1.079 / m);
+    let sum = 0, zeros = 0;
+    sk.reg.forEach(r => { sum += Math.pow(2, -r); if (!r) zeros++; });
+    let est = alpha * m * m / sum;
+    let corrected = false;
+    if (est <= 2.5 * m && zeros > 0) { est = m * Math.log(m / zeros); corrected = true; }
+    return { est, zeros, corrected, stderr: 1.04 / Math.sqrt(m) };
+  }
+  function blHllVerify() {
+    /* duplicates change nothing */
+    const a = blHllNew(6);
+    for (let i = 0; i < 500; i++) blHllAdd(a, i);
+    const before = a.reg.join(",");
+    for (let i = 0; i < 500; i++) blHllAdd(a, i);
+    const dupInvariant = a.reg.join(",") === before;
+    /* merge (register-wise max) equals sketching the union */
+    const left = blHllNew(6), right = blHllNew(6), union = blHllNew(6);
+    for (let i = 0; i < 700; i++) { blHllAdd(left, i); blHllAdd(union, i); }
+    for (let i = 700; i < 1500; i++) { blHllAdd(right, i); blHllAdd(union, i); }
+    const merged = left.reg.map((r, j) => Math.max(r, right.reg[j]));
+    const mergeExact = merged.join(",") === union.reg.join(",");
+    /* accuracy at scale, largest sketch offered */
+    const big = blHllNew(8);
+    for (let i = 0; i < 10000; i++) blHllAdd(big, i);
+    const bigEst = blHllEstimate(big).est;
+    const bigErr = Math.abs(bigEst - 10000) / 10000;
+    const small = blHllNew(6);
+    for (let i = 0; i < 40; i++) blHllAdd(small, i);
+    const smallEst = blHllEstimate(small);
+    return { dupInvariant, mergeExact, bigEst, bigErr, smallEst: smallEst.est,
+      smallCorrected: smallEst.corrected,
+      pass: dupInvariant && mergeExact && bigErr < 0.15 && smallEst.corrected &&
+        Math.abs(smallEst.est - 40) / 40 < 0.35 };
+  }
+
+  /* ============ 2) Quadtree model ============
+     Point quadtree over [0,100]x[0,100]. A leaf holding more than
+     capacity points subdivides into quadrants (max depth 6) and its
+     points redistribute. Range query prunes subtrees whose bounds
+     miss the query rectangle entirely. */
+  const BL_QT_MAXDEPTH = 6;
+  function blQtNode(x, y, w, h, depth) {
+    return { x, y, w, h, depth, points: [], kids: null };
+  }
+  function blQtInsert(node, pt, cap) {
+    if (node.kids) {
+      const k = node.kids[blQtQuadrant(node, pt)];
+      blQtInsert(k, pt, cap);
+      return;
+    }
+    node.points.push(pt);
+    if (node.points.length > cap && node.depth < BL_QT_MAXDEPTH) {
+      const hw = node.w / 2, hh = node.h / 2, d = node.depth + 1;
+      node.kids = [
+        blQtNode(node.x, node.y, hw, hh, d), blQtNode(node.x + hw, node.y, hw, hh, d),
+        blQtNode(node.x, node.y + hh, hw, hh, d), blQtNode(node.x + hw, node.y + hh, hw, hh, d)
+      ];
+      const pts = node.points; node.points = [];
+      pts.forEach(p => blQtInsert(node, p, cap));
+    }
+  }
+  function blQtQuadrant(node, pt) {
+    const east = pt.x >= node.x + node.w / 2 ? 1 : 0;
+    const south = pt.y >= node.y + node.h / 2 ? 2 : 0;
+    return east + south;
+  }
+  function blQtStats(node, acc) {
+    acc = acc || { nodes: 0, leaves: 0, stored: 0, maxDepth: 0, overfull: 0 };
+    acc.nodes++; acc.maxDepth = Math.max(acc.maxDepth, node.depth);
+    if (node.kids) node.kids.forEach(k => blQtStats(k, acc));
+    else {
+      acc.leaves++; acc.stored += node.points.length;
+    }
+    return acc;
+  }
+  function blQtQuery(node, rect, acc) {
+    acc = acc || { found: [], visited: 0, pruned: 0, checked: 0 };
+    const miss = rect.x2 < node.x || rect.x1 > node.x + node.w ||
+                 rect.y2 < node.y || rect.y1 > node.y + node.h;
+    if (miss) { acc.pruned++; return acc; }
+    acc.visited++;
+    if (node.kids) node.kids.forEach(k => blQtQuery(k, rect, acc));
+    else node.points.forEach(p => {
+      acc.checked++;
+      if (p.x >= rect.x1 && p.x <= rect.x2 && p.y >= rect.y1 && p.y <= rect.y2) acc.found.push(p);
+    });
+    return acc;
+  }
+  const BL_QT_RECTS = {
+    nw: { label: "North-west box", x1: 4, y1: 4, x2: 38, y2: 38 },
+    center: { label: "Centre box", x1: 34, y1: 34, x2: 66, y2: 66 },
+    se: { label: "South-east box", x1: 62, y1: 58, x2: 96, y2: 96 }
+  };
+  function blQtPoints(preset) {
+    const rng = blRng(preset === "clustered" ? 4242 : preset === "grid" ? 777 : 20261228);
+    const pts = [];
+    if (preset === "grid") {
+      for (let i = 0; i < 11; i++) for (let j = 0; j < 11; j++)
+        pts.push({ id: pts.length, x: 5 + i * 9 + (rng() - 0.5) * 3, y: 5 + j * 9 + (rng() - 0.5) * 3 });
+    } else if (preset === "clustered") {
+      const centres = [[22, 24], [74, 30], [48, 74]];
+      for (let i = 0; i < 120; i++) {
+        const c = centres[i % 3];
+        pts.push({ id: i, x: Math.min(99, Math.max(1, c[0] + blGauss(rng) * 9)),
+                   y: Math.min(99, Math.max(1, c[1] + blGauss(rng) * 9)) });
+      }
+    } else {
+      for (let i = 0; i < 120; i++) pts.push({ id: i, x: 1 + rng() * 98, y: 1 + rng() * 98 });
+    }
+    return pts;
+  }
+  function blQtVerify() {
+    let cases = 0, exact = 0, storedOk = 0, prunedSomewhere = false;
+    ["uniform", "clustered", "grid"].forEach(preset => {
+      const pts = blQtPoints(preset);
+      [2, 4, 8].forEach(cap => {
+        const root = blQtNode(0, 0, 100, 100, 0);
+        pts.forEach(p => blQtInsert(root, p, cap));
+        if (blQtStats(root).stored === pts.length) storedOk++;
+        Object.keys(BL_QT_RECTS).forEach(k => {
+          const r = BL_QT_RECTS[k];
+          const got = blQtQuery(root, r).found.map(p => p.id).sort((x, y) => x - y).join(",");
+          const want = pts.filter(p => p.x >= r.x1 && p.x <= r.x2 && p.y >= r.y1 && p.y <= r.y2)
+            .map(p => p.id).sort((x, y) => x - y).join(",");
+          cases++; if (got === want) exact++;
+          if (blQtQuery(root, r).checked < pts.length) prunedSomewhere = true;
+        });
+      });
+    });
+    const demoRoot = blQtNode(0, 0, 100, 100, 0);
+    const demoPts = blQtPoints("clustered");
+    demoPts.forEach(p => blQtInsert(demoRoot, p, 4));
+    const demoQ = blQtQuery(demoRoot, BL_QT_RECTS.center);
+    return { cases, exact, storedOk, prunedSomewhere,
+      demoNodes: blQtStats(demoRoot).nodes, demoFound: demoQ.found.length,
+      demoChecked: demoQ.checked, demoTotal: demoPts.length,
+      pass: exact === cases && storedOk === 9 && prunedSomewhere };
+  }
+
+  /* ============ 3) LDPC belief-propagation model ============
+     Regular (3,6) LDPC code: n=48 variable nodes, m=24 checks,
+     every variable in 3 checks, built greedily to avoid 4-cycles.
+     Encoding from a GF(2) nullspace basis of H. Channel: BPSK
+     (bit 0 -> +1) plus Gaussian noise sigma; LLR = 2y/sigma^2,
+     positive means "probably 0". Sum-product BP: variable messages
+     add LLRs, check messages use the tanh rule. Stop when the
+     hard decision satisfies every check (syndrome zero). */
+  const BL_LD_N = 48, BL_LD_M = 24, BL_LD_DV = 3;
+  function blLdBuild(seed) {
+    const rng = blRng(seed);
+    const varChecks = Array.from({ length: BL_LD_N }, () => []);
+    const checkVars = Array.from({ length: BL_LD_M }, () => []);
+    const order = Array.from({ length: BL_LD_N }, (_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1)); const t = order[i]; order[i] = order[j]; order[j] = t;
+    }
+    order.forEach(v => {
+      for (let e = 0; e < BL_LD_DV; e++) {
+        let best = -1, bestScore = null;
+        const cand = Array.from({ length: BL_LD_M }, (_, c) => c);
+        for (let i = cand.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1)); const t = cand[i]; cand[i] = cand[j]; cand[j] = t;
+        }
+        cand.forEach(c => {
+          if (varChecks[v].indexOf(c) >= 0) return;
+          let cycles = 0;
+          checkVars[c].forEach(u => {
+            if (varChecks[u].some(cc => varChecks[v].indexOf(cc) >= 0)) cycles++;
+          });
+          const score = [cycles, checkVars[c].length];
+          if (!bestScore || score[0] < bestScore[0] ||
+              (score[0] === bestScore[0] && score[1] < bestScore[1])) { best = c; bestScore = score; }
+        });
+        varChecks[v].push(best); checkVars[best].push(v);
+      }
+    });
+    return { varChecks, checkVars };
+  }
+  function blLdBasis(graph) {
+    /* RREF of H over GF(2); basis vectors for the free columns */
+    const A = [];
+    for (let c = 0; c < BL_LD_M; c++) {
+      const row = new Array(BL_LD_N).fill(0);
+      graph.checkVars[c].forEach(v => { row[v] = 1; });
+      A.push(row);
+    }
+    const where = new Array(BL_LD_N).fill(-1);
+    let r = 0;
+    for (let col = 0; col < BL_LD_N && r < BL_LD_M; col++) {
+      let sel = -1;
+      for (let i = r; i < BL_LD_M; i++) if (A[i][col]) { sel = i; break; }
+      if (sel < 0) continue;
+      const t = A[r]; A[r] = A[sel]; A[sel] = t;
+      where[col] = r;
+      for (let i = 0; i < BL_LD_M; i++) {
+        if (i !== r && A[i][col]) for (let j = col; j < BL_LD_N; j++) A[i][j] ^= A[r][j];
+      }
+      r++;
+    }
+    const basis = [];
+    for (let f = 0; f < BL_LD_N; f++) {
+      if (where[f] >= 0) continue;
+      const x = new Array(BL_LD_N).fill(0); x[f] = 1;
+      for (let col = 0; col < BL_LD_N; col++) if (where[col] >= 0) x[col] = A[where[col]][f];
+      basis.push(x);
+    }
+    return basis;
+  }
+  function blLdEncode(basis, rng) {
+    const x = new Array(BL_LD_N).fill(0);
+    basis.forEach(b => { if (rng() < 0.5) for (let i = 0; i < BL_LD_N; i++) x[i] ^= b[i]; });
+    return x;
+  }
+  function blLdSyndrome(graph, bits) {
+    return graph.checkVars.map(vars => vars.reduce((s, v) => s ^ bits[v], 0));
+  }
+  function blLdNewDecoder(graph, llr) {
+    return { graph, llr: llr.slice(), iter: 0,
+      msgCV: graph.checkVars.map(vars => vars.map(() => 0)),
+      beliefs: llr.slice() };
+  }
+  function blLdHard(dec) { return dec.beliefs.map(b => (b > 0 ? 0 : 1)); }
+  function blLdStep(dec) {
+    const { graph, llr } = dec;
+    /* variable -> check messages */
+    const msgVC = graph.checkVars.map(vars => vars.map(() => 0));
+    graph.checkVars.forEach((vars, c) => {
+      vars.forEach((v, k) => {
+        let s = llr[v];
+        graph.varChecks[v].forEach(cc => {
+          if (cc !== c) s += dec.msgCV[cc][graph.checkVars[cc].indexOf(v)];
+        });
+        msgVC[c][k] = s;
+      });
+    });
+    /* check -> variable messages, tanh rule */
+    graph.checkVars.forEach((vars, c) => {
+      vars.forEach((v, k) => {
+        let prod = 1;
+        vars.forEach((u, j) => {
+          if (j !== k) prod *= Math.tanh(Math.max(-15, Math.min(15, msgVC[c][j])) / 2);
+        });
+        prod = Math.max(-0.999999, Math.min(0.999999, prod));
+        dec.msgCV[c][k] = 2 * Math.atanh(prod);
+      });
+    });
+    dec.beliefs = llr.map((l, v) => {
+      let s = l;
+      graph.varChecks[v].forEach(c => { s += dec.msgCV[c][graph.checkVars[c].indexOf(v)]; });
+      return s;
+    });
+    dec.iter++;
+    const syn = blLdSyndrome(graph, blLdHard(dec));
+    return { syndrome: syn, weight: syn.reduce((a, b) => a + b, 0) };
+  }
+  function blLdDecode(graph, llr, maxIter) {
+    const dec = blLdNewDecoder(graph, llr);
+    let weight = blLdSyndrome(graph, blLdHard(dec)).reduce((a, b) => a + b, 0);
+    while (weight > 0 && dec.iter < (maxIter || 50)) weight = blLdStep(dec).weight;
+    return { bits: blLdHard(dec), iter: dec.iter, weight, beliefs: dec.beliefs };
+  }
+  function blLdVerify() {
+    const graph = blLdBuild(20261228);
+    const basis = blLdBasis(graph);
+    const colOk = graph.varChecks.every(cs => cs.length === BL_LD_DV);
+    const rowWeights = graph.checkVars.map(vs => vs.length);
+    let codewordsOk = 0;
+    const rng0 = blRng(99);
+    for (let t = 0; t < 50; t++) {
+      const x = blLdEncode(basis, rng0);
+      if (blLdSyndrome(graph, x).every(s => s === 0)) codewordsOk++;
+    }
+    function trials(sigma, n, seed) {
+      const rng = blRng(seed); let ok = 0;
+      for (let t = 0; t < n; t++) {
+        const x = blLdEncode(basis, rng);
+        const llr = x.map(b => 2 * ((b === 0 ? 1 : -1) + blGauss(rng) * sigma) / (sigma * sigma));
+        const out = blLdDecode(graph, llr, 50);
+        if (out.bits.join("") === x.join("")) ok++;
+      }
+      return ok;
+    }
+    const lowNoise = trials(0.5, 60, 1234);
+    const highNoise = trials(1.0, 60, 5678);
+    return { colOk, rowMin: Math.min.apply(null, rowWeights),
+      rowMax: Math.max.apply(null, rowWeights), basisSize: basis.length,
+      codewordsOk, lowNoise, highNoise, trialN: 60,
+      pass: colOk && codewordsOk === 50 && basis.length >= 20 &&
+        lowNoise >= 54 && highNoise < lowNoise };
+  }
+
+  const BL_HLL_V = blHllVerify();
+  const BL_QT_V = blQtVerify();
+  const BL_LD_V = blLdVerify();
+
+  /* ============ 1) HyperLogLog UI ============ */
+  const hll = { answered: false, p: 6, sk: blHllNew(6), seen: new Set(), nextId: 0, adds: 0, lastIdx: -1 };
+  const hllSec = document.createElement("section");
+  hllSec.className = "card stage-card"; hllSec.id = "hllCard"; hllSec.style.marginTop = "16px";
+  hllSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · probabilistic counting</span>' +
+    "<h2>HyperLogLog — count distinct items without storing them</h2>" +
+    '<p class="what">How many <b>distinct</b> visitors, addresses or keys has a stream contained? Storing every one costs memory that grows with the answer. HyperLogLog keeps a fixed array of small <b>registers</b> instead. Each item is hashed; the first <i>p</i> hash bits choose a register, and that register remembers only the largest <b>rho</b> seen there — the position of the first 1-bit in the rest of the hash. A rho of 10 is a roughly 1-in-1024 event, so a register that has seen one is evidence of about a thousand distinct items routed to it. Averaging that evidence harmonically over all registers estimates the distinct count with standard error about <b>1.04/√m</b>, in memory that never grows. Duplicates hash to the same register with the same rho, so <b>replaying the stream changes nothing</b> — try it. Two sketches merge by register-wise maximum, exactly as if one sketch had seen both streams. The true count below is tracked separately, only so you can grade the estimate; the sketch itself stores no items.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Registers:</span><span class="seg" role="group" aria-label="Register count" id="blH-pSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="blH-add100">Add 100 new</button>' +
+    '<button type="button" class="btn" id="blH-add1000">Add 1,000 new</button>' +
+    '<button type="button" class="btn" id="blH-dup">Replay 500 duplicates</button>' +
+    '<button type="button" class="btn" id="blH-merge">Merge a second sketch (+1,000)</button>' +
+    '<button type="button" class="btn" id="blH-reset">Reset</button></div>' +
+    '<div class="seq-state" id="blH-state" aria-live="polite"></div>' +
+    '<div class="bl-regs" id="blH-regs" aria-label="HyperLogLog registers, each holding the largest rho seen"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="blH-table" aria-label="HyperLogLog estimate against true distinct count and memory"></table></div>' +
+    '<div class="decimal-line" id="blH-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="blH-q"></span><span id="blH-opts"></span>' +
+    '<button type="button" class="btn" id="blH-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="blH-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — corrections, bias and choosing p</summary>' +
+    "<p>The raw harmonic-mean estimator is biased when the count is small relative to m, because untouched registers dominate. The standard fix, used here, is LinearCounting: if the raw estimate is at most 2.5m and V registers are still zero, report m·ln(m/V) instead. At the large end a 32-bit hash eventually saturates, which is why production sketches hash to 64 bits. Error falls only as 1/√m: quadrupling registers halves the error, so p is chosen from the accuracy budget — m = 16,384 registers (p = 14, about 12 KB at 6 bits each) gives roughly 0.8% standard error whether the count is thousands or billions. What the sketch cannot do: list the items, delete one, or tell you whether a specific item was seen. It answers one question, approximately, in fixed space.</p></details>";
+  const mkElBL = $BL("merkleCard");
+  if (mkElBL && mkElBL.parentNode) mkElBL.parentNode.insertBefore(hllSec, mkElBL.nextSibling);
+  else { const cv = $BL("circuitsView"); if (cv) cv.appendChild(hllSec); }
+
+  function hllAddNew(n) {
+    for (let i = 0; i < n; i++) { hll.lastIdx = blHllAdd(hll.sk, hll.nextId); hll.seen.add(hll.nextId); hll.nextId++; hll.adds++; }
+  }
+  function hllRender(note) {
+    const e = blHllEstimate(hll.sk);
+    const truth = hll.seen.size;
+    const err = truth ? 100 * (e.est - truth) / truth : 0;
+    hllSec.querySelector("#blH-state").innerHTML = note ||
+      (truth === 0
+        ? "Empty sketch: every register is 0. Add items and watch registers fill with rho values — most stay small, a few jump."
+        : "Stream so far: <b>" + hll.adds.toLocaleString() + " adds</b>, <b>" + truth.toLocaleString() +
+          " distinct</b> (true count, tracked outside the sketch). Estimate <b>" + Math.round(e.est).toLocaleString() +
+          "</b> (" + (err >= 0 ? "+" : "") + err.toFixed(1) + "%). " +
+          (e.corrected ? "Small-range LinearCounting correction is active (" + e.zeros + " registers still zero)." :
+            "Harmonic-mean estimator over " + hll.sk.m + " registers; expected standard error ≈ " + (e.stderr * 100).toFixed(1) + "%."));
+    hllSec.querySelector("#blH-regs").innerHTML = hll.sk.reg.map((r, j) =>
+      '<span class="bl-reg' + (r ? " bl-reg-on" : "") + (j === hll.lastIdx ? " bl-reg-last" : "") +
+      '" title="register ' + j + '">' + r + "</span>").join("");
+    const sketchBytes = Math.ceil(hll.sk.m * 6 / 8);
+    hllSec.querySelector("#blH-table").innerHTML =
+      "<tr><th>Distinct (true)</th><th>Estimate</th><th>Error</th><th>Sketch memory</th><th>Storing every ID (8 B each)</th></tr>" +
+      "<tr><td>" + truth.toLocaleString() + "</td><td><b>" + Math.round(e.est).toLocaleString() + "</b></td><td>" +
+      (truth ? (err >= 0 ? "+" : "") + err.toFixed(1) + "%" : "—") + "</td><td>" + hll.sk.m +
+      " registers ≈ " + sketchBytes + " B, fixed</td><td>" + (truth * 8).toLocaleString() + " B and growing</td></tr>";
+    hllSec.querySelector("#blH-verify").innerHTML =
+      "Load-time check: replaying 500 duplicates left every register unchanged (<b>" + BL_HLL_V.dupInvariant +
+      "</b>); merging two sketches reproduced the union sketch register-for-register (<b>" + BL_HLL_V.mergeExact +
+      "</b>); 10,000 distinct into 256 registers estimated <b>" + Math.round(BL_HLL_V.bigEst).toLocaleString() +
+      "</b> (" + (BL_HLL_V.bigErr * 100).toFixed(1) + "% error).";
+    const dis = !hll.answered;
+    hllSec.querySelectorAll("#blH-pSeg button").forEach(b => { b.disabled = dis; });
+    ["blH-add100", "blH-add1000", "blH-dup", "blH-merge", "blH-reset"].forEach(id => {
+      hllSec.querySelector("#" + id).disabled = dis;
+    });
+  }
+  segBL(hllSec.querySelector("#blH-pSeg"),
+    [{ v: 4, label: "16 registers (p=4)" }, { v: 6, label: "64 (p=6)" }, { v: 8, label: "256 (p=8)" }], 6,
+    v => { hll.p = Number(v); hll.sk = blHllNew(hll.p); hll.seen = new Set(); hll.nextId = 0; hll.adds = 0; hll.lastIdx = -1;
+      hllRender("Sketch rebuilt with <b>" + hll.sk.m + " registers</b> (standard error ≈ " +
+        (104 / Math.sqrt(hll.sk.m)).toFixed(1) + "%). More registers, tighter estimate, still fixed memory."); });
+  hllSec.querySelector("#blH-add100").addEventListener("click", () => { hllAddNew(100); hllRender(); });
+  hllSec.querySelector("#blH-add1000").addEventListener("click", () => { hllAddNew(1000); hllRender(); });
+  hllSec.querySelector("#blH-dup").addEventListener("click", () => {
+    if (!hll.seen.size) { hllRender("Nothing to replay yet — add some new items first, then replay them as duplicates."); return; }
+    const before = hll.sk.reg.join(",");
+    for (let i = 0; i < 500; i++) { blHllAdd(hll.sk, i % hll.nextId); hll.adds++; }
+    const unchanged = hll.sk.reg.join(",") === before;
+    hllRender("Replayed <b>500 duplicates</b> of items already seen. Registers " +
+      (unchanged ? "<b>unchanged</b> — each duplicate hashed to its old register with its old rho, and max(old, old) = old. The estimate cannot tell the replay happened, which is exactly right: distinct count did not move."
+                 : "changed — that would be a bug; duplicates must be invisible."));
+  });
+  hllSec.querySelector("#blH-merge").addEventListener("click", () => {
+    const other = blHllNew(hll.p);
+    for (let i = 0; i < 1000; i++) { blHllAdd(other, hll.nextId + i); }
+    hll.sk.reg = hll.sk.reg.map((r, j) => Math.max(r, other.reg[j]));
+    for (let i = 0; i < 1000; i++) { hll.seen.add(hll.nextId); hll.nextId++; hll.adds++; }
+    hll.lastIdx = -1;
+    hllRender("Built a <b>separate sketch</b> over 1,000 new items elsewhere, then merged by register-wise maximum. " +
+      "The result is identical to one sketch that saw the whole stream — this is how distributed counters combine without shipping raw data.");
+  });
+  hllSec.querySelector("#blH-reset").addEventListener("click", () => {
+    hll.sk = blHllNew(hll.p); hll.seen = new Set(); hll.nextId = 0; hll.adds = 0; hll.lastIdx = -1; hllRender();
+  });
+  askQuizBL(hllSec, "blH", [
+    { q: "Predict first: the stream replays every item it has already seen. What happens to the estimate?",
+      opts: ["It doubles", "Nothing — duplicates land on the same register with the same rho, and max is idempotent", "It rises slightly"],
+      a: 1, why: "Hashing is deterministic, so a duplicate reproduces its exact register and rho. Register update is max(old, rho), and max(x, x) = x. Distinct-count sketches are naturally duplicate-proof." },
+    { q: "Predict first: one register shows rho = 12. Roughly how many distinct items were routed to that register?",
+      opts: ["About 12", "About 2^12 = 4,096 — a first-1 at position 12 is a 1-in-4,096 hash pattern", "Exactly 4,096"],
+      a: 1, why: "Rho is geometric: P(rho ≥ k) = 2^-(k-1) roughly, so seeing rho 12 suggests on the order of thousands of trials. One register alone is far too noisy — the harmonic mean over all registers is what makes it an estimator." },
+    { q: "Predict first: you need the error halved. What must happen to the register count?",
+      opts: ["Double it", "Quadruple it — error falls as 1.04/√m", "Error is fixed by the hash"],
+      a: 1, why: "Standard error ≈ 1.04/√m, so halving it needs four times the registers. Still cheap: the memory is fixed regardless of how large the distinct count grows." }
+  ], hll, hllRender);
+  hllRender();
+
+  /* ============ 2) Quadtree UI ============ */
+  const qt = { answered: false, preset: "clustered", cap: 4, inserted: 0, custom: [], rectKey: "center", queried: false };
+  const qtSec = document.createElement("section");
+  qtSec.className = "card stage-card"; qtSec.id = "quadtreeCard"; qtSec.style.marginTop = "16px";
+  qtSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · spatial indexing</span>' +
+    "<h2>Quadtree — do not scan every point to find the nearby ones</h2>" +
+    '<p class="what">A map, a game or a collision check keeps asking: <b>which points lie in this rectangle?</b> Scanning all points answers it in time proportional to the whole dataset, every query. A quadtree recursively splits space into <b>quadrants</b>: a leaf holding more than its capacity subdivides into four children and its points redistribute, so crowded regions get finer cells and empty regions stay one big cell. A range query walks only nodes whose bounds <b>intersect</b> the rectangle and prunes the rest untouched — the count below shows how few points it actually had to check against brute force. Insert points and watch subdivision follow density; click the map to drop your own. Honest limit: a query covering most of the map prunes almost nothing, and a degenerate point distribution can still force deep trees — the index wins when queries are local, which in spatial workloads they usually are.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Points:</span><span class="seg" role="group" aria-label="Point distribution" id="blQ-presetSeg"></span>' +
+    '<span style="font-size:13px">Leaf capacity:</span><span class="seg" role="group" aria-label="Leaf capacity" id="blQ-capSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="blQ-insert10">Insert 10</button>' +
+    '<button type="button" class="btn" id="blQ-insertAll">Insert all</button>' +
+    '<span style="font-size:13px">Query:</span><span class="seg" role="group" aria-label="Query rectangle" id="blQ-rectSeg"></span>' +
+    '<button type="button" class="btn" id="blQ-query">Run range query</button>' +
+    '<button type="button" class="btn" id="blQ-reset">Reset</button></div>' +
+    '<div class="seq-state" id="blQ-state" aria-live="polite"></div>' +
+    '<div class="bl-qtbox" id="blQ-box"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="blQ-table" aria-label="Quadtree structure and query cost against brute force"></table></div>' +
+    '<div class="decimal-line" id="blQ-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="blQ-q"></span><span id="blQ-opts"></span>' +
+    '<button type="button" class="btn" id="blQ-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="blQ-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — variants and worst cases</summary>' +
+    "<p>This is a point quadtree (points stored in leaves). Region quadtrees store occupancy for images; PR quadtrees split at fixed midpoints as here, while point quadtrees split at the point itself like a 2-D binary search tree. Nearest-neighbour search reuses the same pruning with branch and bound: visit the quadrant containing the query point first, then only quadrants that could beat the best distance so far. The failure mode is skew: points on a diagonal or along quadrant boundaries subdivide deeply, and moving points force delete-plus-reinsert churn, which is why databases usually prefer R-trees — balanced, page-friendly, and tolerant of overlapping bounds — while games and GIS tile systems keep quadtrees for their simplicity. Capacity trades tree size against per-leaf scan length; try 2 against 8 and compare node count with points checked.</p></details>";
+  hllSec.parentNode.insertBefore(qtSec, hllSec.nextSibling);
+
+  function qtAllPoints() { return blQtPoints(qt.preset).slice(0, qt.inserted).concat(qt.custom); }
+  function qtBuild() {
+    const root = blQtNode(0, 0, 100, 100, 0);
+    qtAllPoints().forEach(p => blQtInsert(root, p, qt.cap));
+    return root;
+  }
+  function qtRender(note) {
+    const pts = qtAllPoints();
+    const root = qtBuild();
+    const stats = blQtStats(root);
+    const rect = BL_QT_RECTS[qt.rectKey];
+    const q = qt.queried ? blQtQuery(root, rect) : null;
+    const foundIds = q ? new Set(q.found.map(p => p.id)) : new Set();
+    qtSec.querySelector("#blQ-state").innerHTML = note ||
+      (pts.length === 0
+        ? "One empty cell covering the whole map. Insert points: a leaf over capacity " + qt.cap + " splits into quadrants."
+        : q
+          ? "Query <b>" + rect.label + "</b>: found <b>" + q.found.length + "</b> point(s), checking only <b>" + q.checked +
+            "</b> of " + pts.length + " (brute force checks all " + pts.length + "). Visited " + q.visited +
+            " node(s), pruned " + q.pruned + " subtree(s) whose bounds missed the rectangle."
+          : "<b>" + pts.length + " point(s)</b> inserted into <b>" + stats.nodes + " node(s)</b> (" + stats.leaves +
+            " leaves, depth " + stats.maxDepth + "). Cells are fine where points crowd and coarse where they do not. Run a range query.");
+    let cells = "", dots = "";
+    (function walk(node) {
+      cells += '<rect x="' + node.x + '" y="' + node.y + '" width="' + node.w + '" height="' + node.h +
+        '" class="bl-qtcell"/>';
+      if (node.kids) node.kids.forEach(walk);
+    })(root);
+    pts.forEach(p => {
+      const hit = foundIds.has(p.id);
+      dots += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (hit ? 1.9 : 1.15) +
+        '" class="' + (hit ? "bl-qthit" : "bl-qtdot") + '"/>';
+    });
+    qtSec.querySelector("#blQ-box").innerHTML =
+      '<svg id="blQ-svg" viewBox="0 0 100 100" role="img" aria-label="Quadtree map: quadrant cells, points, and the query rectangle highlighted">' +
+      cells +
+      '<rect x="' + rect.x1 + '" y="' + rect.y1 + '" width="' + (rect.x2 - rect.x1) + '" height="' + (rect.y2 - rect.y1) +
+      '" class="bl-qtrect"/>' + dots + "</svg>" +
+      '<div style="font-size:12px;color:var(--muted)">Dashed box = query rectangle. Click the map to insert a point there.</div>';
+    const svg = qtSec.querySelector("#blQ-svg");
+    svg.addEventListener("click", ev => {
+      if (!qt.answered) return;
+      const r = svg.getBoundingClientRect();
+      const x = Math.min(99.5, Math.max(0.5, 100 * (ev.clientX - r.left) / r.width));
+      const y = Math.min(99.5, Math.max(0.5, 100 * (ev.clientY - r.top) / r.height));
+      qt.custom.push({ id: 10000 + qt.custom.length, x, y });
+      qt.queried = false;
+      qtRender("Inserted your point at (" + x.toFixed(0) + ", " + y.toFixed(0) + "). If its leaf exceeded capacity " +
+        qt.cap + ", it just subdivided. Run the query again.");
+    });
+    qtSec.querySelector("#blQ-table").innerHTML =
+      "<tr><th>Points</th><th>Nodes / leaves</th><th>Max depth</th><th>Query found</th><th>Points checked (tree vs brute)</th></tr>" +
+      "<tr><td>" + pts.length + "</td><td>" + stats.nodes + " / " + stats.leaves + "</td><td>" + stats.maxDepth +
+      "</td><td>" + (q ? q.found.length : "—") + "</td><td>" +
+      (q ? "<b>" + q.checked + "</b> vs " + pts.length : "run a query") + "</td></tr>";
+    qtSec.querySelector("#blQ-verify").innerHTML =
+      "Load-time check: range-query results matched brute force exactly in <b>" + BL_QT_V.exact + "/" + BL_QT_V.cases +
+      "</b> cases (3 distributions × 3 capacities × 3 rectangles), every inserted point stored. Clustered demo: centre query checked <b>" +
+      BL_QT_V.demoChecked + "</b> of " + BL_QT_V.demoTotal + " points, found " + BL_QT_V.demoFound + ".";
+    const dis = !qt.answered;
+    qtSec.querySelectorAll("#blQ-presetSeg button, #blQ-capSeg button, #blQ-rectSeg button").forEach(b => { b.disabled = dis; });
+    ["blQ-insert10", "blQ-insertAll", "blQ-query", "blQ-reset"].forEach(id => {
+      qtSec.querySelector("#" + id).disabled = dis;
+    });
+  }
+  segBL(qtSec.querySelector("#blQ-presetSeg"),
+    [{ v: "clustered", label: "Clustered" }, { v: "uniform", label: "Uniform" }, { v: "grid", label: "Grid" }],
+    "clustered", v => { qt.preset = v; qt.inserted = 0; qt.custom = []; qt.queried = false; qtRender(); });
+  segBL(qtSec.querySelector("#blQ-capSeg"),
+    [{ v: 2, label: "2" }, { v: 4, label: "4" }, { v: 8, label: "8" }], 4,
+    v => { qt.cap = Number(v); qt.queried = false;
+      qtRender("Leaf capacity now <b>" + qt.cap + "</b>, tree rebuilt over the same points. Smaller capacity: more nodes, fewer points scanned per leaf."); });
+  segBL(qtSec.querySelector("#blQ-rectSeg"),
+    Object.keys(BL_QT_RECTS).map(k => ({ v: k, label: BL_QT_RECTS[k].label })), "center",
+    v => { qt.rectKey = v; qt.queried = false; qtRender(); });
+  qtSec.querySelector("#blQ-insert10").addEventListener("click", () => {
+    qt.inserted = Math.min(blQtPoints(qt.preset).length, qt.inserted + 10); qt.queried = false; qtRender();
+  });
+  qtSec.querySelector("#blQ-insertAll").addEventListener("click", () => {
+    qt.inserted = blQtPoints(qt.preset).length; qt.queried = false; qtRender();
+  });
+  qtSec.querySelector("#blQ-query").addEventListener("click", () => { qt.queried = true; qtRender(); });
+  qtSec.querySelector("#blQ-reset").addEventListener("click", () => {
+    qt.inserted = 0; qt.custom = []; qt.queried = false; qtRender();
+  });
+  askQuizBL(qtSec, "blQ", [
+    { q: "Predict first: clustered points, small query box over an empty corner. How much work does the query do?",
+      opts: ["It scans every point anyway", "Very little — subtrees whose bounds miss the box are pruned without touching their points", "It rebuilds the tree"],
+      a: 1, why: "Pruning is the whole mechanism: one bounds test discards an entire subtree. Work scales with the queried region and the tree depth, not with the dataset size — as long as the query is local." },
+    { q: "Predict first: a leaf with capacity 4 receives a 5th point. What happens?",
+      opts: ["The point is rejected", "The leaf splits into four quadrants and all 5 points redistribute into them", "Capacity silently grows"],
+      a: 1, why: "Subdivision is adaptive resolution: space is refined exactly where points are dense. A child can itself overflow and split again, up to the depth limit." },
+    { q: "Predict first: when does the quadtree stop beating brute force?",
+      opts: ["Never", "When the query rectangle covers most of the map — almost nothing can be pruned, and tree overhead is pure cost", "When points are clustered"],
+      a: 1, why: "The index exploits locality. A near-global query visits nearly every node and checks nearly every point, plus traversal overhead. Choosing an index means betting on the query shape." }
+  ], qt, qtRender);
+  qtRender();
+
+  /* ============ 3) LDPC belief-propagation UI ============ */
+  const ldGraph = blLdBuild(20261228);
+  const ldBasis = blLdBasis(ldGraph);
+  const ld = { answered: false, sigma: 0.65, seed: 20261234, tx: null, noise: null, dec: null, done: false };
+  function ldNewWord() {
+    const rng = blRng(ld.seed);
+    ld.tx = blLdEncode(ldBasis, rng);
+    ld.noise = ld.tx.map(() => blGauss(rng));
+    ldResetDecoder();
+  }
+  function ldLlr() {
+    return ld.tx.map((b, i) => 2 * ((b === 0 ? 1 : -1) + ld.noise[i] * ld.sigma) / (ld.sigma * ld.sigma));
+  }
+  function ldResetDecoder() { ld.dec = blLdNewDecoder(ldGraph, ldLlr()); ld.done = false; }
+  const ldSec = document.createElement("section");
+  ldSec.className = "card stage-card"; ldSec.id = "ldpcCard"; ldSec.style.marginTop = "16px";
+  ldSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · error correction</span>' +
+    "<h2>LDPC belief propagation — checks that talk bits back from the noise</h2>" +
+    '<p class="what">A low-density parity-check code spreads redundancy thin: here <b>48 coded bits</b> (top row) must satisfy <b>24 parity checks</b> (bottom row), each bit taking part in only <b>3 checks</b> and each check touching about 6 bits. The channel flips the odds, not just bits: every received value becomes a <b>log-likelihood ratio</b>, positive for “probably 0”, negative for “probably 1”, magnitude for confidence. Belief propagation passes messages around this graph: a check tells each of its bits what the <i>other</i> bits imply it must be for parity to hold; a bit adds up its channel evidence and all check messages. Iterate, and weak bits get talked round by their neighbours — until the hard decision satisfies every check (<b>syndrome zero</b>) or the iteration budget runs out. This small code is a teaching model of the family used in Wi-Fi, 5G and deep-space links; real codes use thousands of bits, where the same local rules approach channel capacity. Raise the noise and watch decoding fall off a cliff rather than degrade gracefully — that threshold behaviour is the signature of these codes.</p>' +
+    '<div class="lab-row"><label>Noise σ <b class="bk-mono" id="blD-sigmaVal">0.65</b> ' +
+    '<input type="range" class="bk-slider" id="blD-sigma" min="30" max="110" value="65" aria-label="Channel noise sigma times one hundred"></label></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="blD-step">One BP iteration</button>' +
+    '<button type="button" class="btn" id="blD-run">Run to converge (max 50)</button>' +
+    '<button type="button" class="btn" id="blD-new">New codeword + noise</button>' +
+    '<button type="button" class="btn" id="blD-reset">Reset messages</button></div>' +
+    '<div class="seq-state" id="blD-state" aria-live="polite"></div>' +
+    '<div class="bl-ldbox" id="blD-box"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="blD-table" aria-label="LDPC decoding progress: iteration, syndrome weight, bit errors"></table></div>' +
+    '<div class="decimal-line" id="blD-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="blD-q"></span><span id="blD-opts"></span>' +
+    '<button type="button" class="btn" id="blD-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="blD-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — messages, cycles and the threshold</summary>' +
+    "<p>Variable-to-check messages are sums of LLRs, excluding the recipient check's own last message so evidence is never double-counted — that exclusion is what makes it belief propagation rather than naive voting. Check-to-variable messages use the tanh rule: the product of tanh(L/2) over the other bits, mapped back through 2·atanh. Hardware often replaces it with min-sum (sign product times minimum magnitude), slightly worse, far cheaper. The graph has cycles, so messages are not truly independent; the construction here greedily avoids 4-cycles, the shortest and most harmful, and larger girth is why long codes decode so well. Density evolution tracks message distributions as block length grows and predicts the noise threshold you can feel with the slider: below it iterations clean up almost everything, above it they stall with a stubborn non-zero syndrome. Note the decoder itself only ever sees the syndrome; the bit-error count shown is a teaching oracle comparing against the transmitted word.</p></details>";
+  qtSec.parentNode.insertBefore(ldSec, qtSec.nextSibling);
+  ldNewWord();
+
+  function ldRender(note) {
+    const hard = blLdHard(ld.dec);
+    const syn = blLdSyndrome(ldGraph, hard);
+    const weight = syn.reduce((a, b) => a + b, 0);
+    const errors = hard.filter((b, i) => b !== ld.tx[i]).length;
+    const rxErrors = ldLlr().filter((l, i) => (l > 0 ? 0 : 1) !== ld.tx[i]).length;
+    ldSec.querySelector("#blD-sigmaVal").textContent = ld.sigma.toFixed(2);
+    let status;
+    if (ld.dec.iter === 0) status = "Channel delivered the word with <b>" + rxErrors + " hard-decision error(s)</b> at σ = " +
+      ld.sigma.toFixed(2) + "; syndrome weight <b>" + weight + "/24</b> checks failing. Step the decoder.";
+    else if (weight === 0 && errors === 0) status = "<span class=\"bk-ok\">Converged to the transmitted codeword ✓</span> in " +
+      ld.dec.iter + " iteration(s): syndrome zero, 0 bit errors. The checks talked every noisy bit back.";
+    else if (weight === 0) status = "<span class=\"bk-bad-t\">Converged to a different valid codeword ✗</span> after " +
+      ld.dec.iter + " iteration(s): syndrome zero but " + errors + " bit(s) differ from what was sent. Undetected error — parity alone cannot rule it out.";
+    else status = "Iteration <b>" + ld.dec.iter + "</b>: syndrome weight <b>" + weight + "/24</b>, " + errors +
+      " bit error(s) remaining (channel started with " + rxErrors + "). " +
+      (ld.dec.iter >= 50 ? "Budget exhausted without converging — lower σ or draw new noise." : "Keep iterating.");
+    ldSec.querySelector("#blD-state").innerHTML = note || status;
+    const W = 720, topY = 34, botY = 150, H = 185;
+    const vx = i => 18 + i * (W - 36) / (BL_LD_N - 1);
+    const cx = c => 30 + c * (W - 60) / (BL_LD_M - 1);
+    let edges = "", vars = "", checks = "";
+    ldGraph.checkVars.forEach((vs, c) => {
+      vs.forEach(v => {
+        edges += '<line x1="' + vx(v).toFixed(1) + '" y1="' + topY + '" x2="' + cx(c).toFixed(1) +
+          '" y2="' + botY + '" class="bl-ldedge"/>';
+      });
+    });
+    hard.forEach((b, v) => {
+      const wrong = b !== ld.tx[v];
+      const conf = Math.min(1, Math.abs(ld.dec.beliefs[v]) / 8);
+      vars += '<circle cx="' + vx(v).toFixed(1) + '" cy="' + topY + '" r="7" class="' +
+        (wrong ? "bl-ldwrong" : "bl-ldvar") + '" fill-opacity="' + (0.25 + 0.75 * conf).toFixed(2) + '"/>' +
+        '<text x="' + vx(v).toFixed(1) + '" y="' + (topY + 3.5) + '" class="bl-ldbit">' + b + "</text>";
+    });
+    syn.forEach((s, c) => {
+      checks += '<rect x="' + (cx(c) - 8).toFixed(1) + '" y="' + (botY - 8) + '" width="16" height="16" rx="3" class="' +
+        (s ? "bl-ldfail" : "bl-ldpass") + '"/>' +
+        '<text x="' + cx(c).toFixed(1) + '" y="' + (botY + 3.5) + '" class="bl-ldbit">' + (s ? "✗" : "✓") + "</text>";
+    });
+    ldSec.querySelector("#blD-box").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;height:auto" role="img" aria-label="LDPC Tanner graph: 48 variable bits above, 24 parity checks below, edges joining each bit to its three checks">' +
+      '<text x="6" y="14" font-size="12" fill="var(--ink)">48 variable bits — current hard decision (red ring = still wrong, fill = confidence)</text>' +
+      edges + vars + checks +
+      '<text x="6" y="' + (H - 4) + '" font-size="12" fill="var(--ink)">24 parity checks — green ✓ satisfied, red ✗ failing</text></svg>';
+    ldSec.querySelector("#blD-table").innerHTML =
+      "<tr><th>Noise σ</th><th>Channel hard errors</th><th>BP iteration</th><th>Syndrome weight</th><th>Bit errors now</th></tr>" +
+      "<tr><td>" + ld.sigma.toFixed(2) + "</td><td>" + rxErrors + " / 48</td><td>" + ld.dec.iter +
+      "</td><td><b>" + weight + " / 24</b></td><td>" + errors + " / 48</td></tr>";
+    ldSec.querySelector("#blD-verify").innerHTML =
+      "Load-time check: every variable sits in exactly 3 checks (check sizes " + BL_LD_V.rowMin + "–" + BL_LD_V.rowMax +
+      "), encoded words satisfied all checks <b>" + BL_LD_V.codewordsOk + "/50</b>; seeded decoding recovered the word in <b>" +
+      BL_LD_V.lowNoise + "/" + BL_LD_V.trialN + "</b> trials at σ = 0.5 but only <b>" + BL_LD_V.highNoise + "/" +
+      BL_LD_V.trialN + "</b> at σ = 1.0 — the threshold, measured.";
+    const dis = !ld.answered;
+    ldSec.querySelector("#blD-sigma").disabled = dis;
+    ["blD-step", "blD-run", "blD-new", "blD-reset"].forEach(id => {
+      ldSec.querySelector("#" + id).disabled = dis;
+    });
+  }
+  ldSec.querySelector("#blD-sigma").addEventListener("input", e => {
+    ld.sigma = Number(e.target.value) / 100; ldResetDecoder(); ldRender();
+  });
+  ldSec.querySelector("#blD-step").addEventListener("click", () => {
+    if (ld.dec.iter < 50) blLdStep(ld.dec);
+    ldRender();
+  });
+  ldSec.querySelector("#blD-run").addEventListener("click", () => {
+    let w = blLdSyndrome(ldGraph, blLdHard(ld.dec)).reduce((a, b) => a + b, 0);
+    while (w > 0 && ld.dec.iter < 50) w = blLdStep(ld.dec).weight;
+    ldRender();
+  });
+  ldSec.querySelector("#blD-new").addEventListener("click", () => { ld.seed += 7919; ldNewWord(); ldRender(); });
+  ldSec.querySelector("#blD-reset").addEventListener("click", () => { ldResetDecoder(); ldRender(); });
+  askQuizBL(ldSec, "blD", [
+    { q: "Predict first: a check touches 6 bits and 5 of them are confidently known. What does it tell the 6th?",
+      opts: ["Nothing — checks only detect errors", "Exactly what the 6th must be for even parity, with confidence limited by the weakest of the other five", "It flips the 6th bit"],
+      a: 1, why: "Parity determines the last bit from the rest. The tanh rule prices in uncertainty: one shaky neighbour weakens the whole message, which is why soft information beats hard flips." },
+    { q: "Predict first: why must each bit belong to only a few checks — why “low-density”?",
+      opts: ["To save wire", "Sparse graphs keep messages nearly independent and each iteration cheap; dense checks would couple everything and BP would double-count evidence", "Density does not matter"],
+      a: 1, why: "Belief propagation is exact on trees and approximate on loopy graphs. Sparsity keeps cycles long and messages honest, and makes each iteration linear in the number of edges — the property that lets these codes scale." },
+    { q: "Predict first: as noise σ rises past the threshold, decoding quality…",
+      opts: ["Degrades smoothly, a few more errors per step", "Falls off a cliff — iterations stop converging and syndrome weight stalls well above zero", "Improves, noise dithers the messages"],
+      a: 1, why: "Threshold behaviour is the LDPC signature: below threshold each iteration cleans up more than it corrupts, above it errors reinforce each other. The load-time check measured it: near-perfect at σ = 0.5, mostly failing at σ = 1.0 for this small code." }
+  ], ld, ldRender);
+  ldRender();
+
+  /* ---- menu registration + counts ---- */
+  addMenuItemBL("Logic & Circuits", "merkle-proof", {
+    key: "hyperloglog-lab", label: "HyperLogLog — count distinct items without storing them",
+    hint: "Hash a stream into a fixed register array, estimate the distinct count, replay duplicates to no effect and merge two sketches by register-wise maximum",
+    search: "hyperloglog cardinality distinct count sketch probabilistic registers rho harmonic mean linear counting merge stream estimate memory simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBL("hllCard"); }
+  });
+  addMenuItemBL("Logic & Circuits", "hyperloglog-lab", {
+    key: "quadtree-lab", label: "Quadtree — do not scan every point",
+    hint: "Subdivide space where points crowd, run range queries that prune whole subtrees, and compare points checked against brute force",
+    search: "quadtree spatial index range query quadrant subdivision pruning points map collision nearest neighbour r-tree simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBL("quadtreeCard"); }
+  });
+  addMenuItemBL("Logic & Circuits", "quadtree-lab", {
+    key: "ldpc-bp-lab", label: "LDPC belief propagation — checks that talk bits back",
+    hint: "Pass soft messages around a sparse parity-check graph, iterate until the syndrome clears, and raise the noise past the decoding threshold",
+    search: "ldpc belief propagation parity check tanner graph llr soft decoding sum product tanh syndrome threshold error correction channel coding simulator lab",
+    level: "advanced", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBL("ldpcCard"); }
+  });
+  (function rebuildCountsBL() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBL = { total, counts };
+  })();
+  try {
+    window.__hllCheck = BL_HLL_V;
+    window.__quadtreeCheck = BL_QT_V;
+    window.__ldpcCheck = BL_LD_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBLSelfTest = {
+    hll: { pass: BL_HLL_V.pass, dupInvariant: BL_HLL_V.dupInvariant, mergeExact: BL_HLL_V.mergeExact,
+      bigEst: BL_HLL_V.bigEst, bigErr: BL_HLL_V.bigErr },
+    quadtree: { pass: BL_QT_V.pass, cases: BL_QT_V.cases, exact: BL_QT_V.exact,
+      demoNodes: BL_QT_V.demoNodes, demoFound: BL_QT_V.demoFound, demoChecked: BL_QT_V.demoChecked },
+    ldpc: { pass: BL_LD_V.pass, codewordsOk: BL_LD_V.codewordsOk,
+      lowNoise: BL_LD_V.lowNoise, highNoise: BL_LD_V.highNoise, trialN: BL_LD_V.trialN },
+    counts: window.__countsBL,
+    pass: BL_HLL_V.pass && BL_QT_V.pass && BL_LD_V.pass &&
+      !!$BL("hllCard") && !!$BL("quadtreeCard") && !!$BL("ldpcCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="hyperloglog-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="quadtree-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="ldpc-bp-lab"]')
+  };
+
 })();
 </script>
