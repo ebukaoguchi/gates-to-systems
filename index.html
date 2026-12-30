@@ -33,7 +33,7 @@
 :root{
   --bg:#eceee9; --panel:#ffffff; --panel2:#f4f5f1; --ink:#1c2321; --muted:#5b6660;
   --line:#d4d9d2; --line2:#c2c9c1;
-  --amber:#b45309; --amber-soft:#fef3c7; --amber-wire:#f59e0b;
+  --amber:#ac4e08; --amber-soft:#fef3c7; --amber-wire:#f59e0b;
   --slate-wire:#475569; --teal:#0f766e; --red:#dc2626; --green:#16a34a;
   --chip:#2b3138; --chip-ink:#f1f5f9;
   --board:#f7f3e7; --board-line:#ddd5bf; --hole:#ddd6c2; --hole-line:#c4bba0;
@@ -472,7 +472,7 @@ footer.site{margin-top:22px;color:var(--muted);font-size:12.5px;text-align:cente
 html[data-theme="paper"]{color-scheme:light;
   --bg:#eceee9; --panel:#ffffff; --panel2:#f4f5f1; --ink:#1c2321; --muted:#5b6660;
   --line:#d4d9d2; --line2:#c2c9c1;
-  --amber:#b45309; --amber-soft:#fef3c7; --amber-wire:#f59e0b;
+  --amber:#ac4e08; --amber-soft:#fef3c7; --amber-wire:#f59e0b;
   --slate-wire:#475569; --teal:#0f766e; --red:#dc2626; --green:#16a34a;
   --chip:#2b3138; --chip-ink:#f1f5f9;
   --board:#f7f3e7; --board-line:#ddd5bf; --hole:#ddd6c2; --hole-line:#c4bba0;
@@ -688,6 +688,9 @@ details.details-disclosure .proj-teaches,details.details-disclosure .proj-parts{
 @media (min-width:721px){.comp-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:720px){.comp-grid{grid-template-columns:minmax(0,1fr)}}
 footer.site .owner-credit{font-size:13.5px;color:var(--ink);font-weight:600}
+footer.site .site-resources{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 20px}
+footer.site .site-resources a{color:var(--ink);font-weight:600;display:inline-flex;align-items:center;min-height:44px;text-decoration:underline;text-underline-offset:2px}
+footer.site .site-resources a:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
 
 /* ===== Round A: K-map, tools, share & saves, chip explorer, rail ticks ===== */
 .rail-tick{display:inline-block;margin-left:7px;font-size:11px;font-weight:700;color:var(--teal);vertical-align:1px}
@@ -2069,7 +2072,7 @@ GPIO.output(17, GPIO.LOW)</pre>
     <a class="btn primary feedback-link" href="https://docs.google.com/forms/d/e/1FAIpQLSdzhUaqIo4sETPXgwitwxqZrOQW1xq2MHIku6izn-HagQpUEw/viewform" target="_blank" rel="noopener">Leave feedback</a>
   </section>
 
-  <footer class="site"><span class="owner-credit">From Gates to Systems — designed and built by Ebuka Philip Oguchi, Ph.D.</span><br />Every output and truth-table row here is computed live by the same engine that lights the wires.</footer>
+  <footer class="site"><span class="owner-credit">From Gates to Systems — designed and built by Ebuka Philip Oguchi, Ph.D.</span><p>Interactive demonstrations use their stated teaching models.</p><nav class="site-resources" aria-label="More teaching resources"><a href="https://ebukaoguchi.github.io/teaching.html">Teaching Portfolio</a><a href="https://github.com/ebukaoguchi/systems-labs">Systems Labs</a></nav></footer>
 </div>
 
 <script>
@@ -15415,7 +15418,10 @@ window.BBKind = (function () {
 .ux-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 @media (max-width:900px){.ux-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){.ux-cards{grid-template-columns:minmax(0,1fr)}}
-.ux-act{display:flex;gap:11px;align-items:flex-start;text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:12px;cursor:pointer;color:var(--ink);min-height:48px;width:100%}
+.ux-act{display:flex;flex-direction:column;gap:4px;align-items:stretch;text-align:left;border:1px solid var(--line);background:var(--panel);border-radius:11px;padding:12px;color:var(--ink);min-height:48px;width:100%}
+.ux-open{display:flex;gap:11px;align-items:flex-start;text-align:left;border:0;background:transparent;color:inherit;padding:0;width:100%;min-height:44px;cursor:pointer;font:inherit;border-radius:7px}
+.ux-open:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+.ux-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .ux-act:hover{border-color:var(--amber)}
 .ux-act .ux-thumb{flex:none;width:44px;height:44px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--amber)}
 .ux-act .ux-thumb svg{width:26px;height:26px}
@@ -15538,7 +15544,7 @@ window.BBKind = (function () {
   searchBox.innerHTML =
     '<input type="text" id="uxSearch" placeholder="Search all activities — try cache, latch, piano…" aria-label="Search all activities" />' +
     '<select id="uxLevelFacet" aria-label="Filter by level"><option value="">All levels</option><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select>' +
-    '<select id="uxTypeFacet" aria-label="Filter by type"><option value="">All types</option><option>Lab</option><option>Breadboard</option><option>Arduino</option><option>Project</option><option>Challenge</option><option>Sandbox</option><option>Concept</option><option>Simulator</option><option>Tool</option></select>' +
+    '<select id="uxTypeFacet" aria-label="Filter by type"><option value="">All types</option><option>Lab</option><option>Breadboard</option><option>Arduino</option><option>Project</option><option>Challenge</option><option>Sandbox</option><option>Concept</option><option>Simulator</option><option>Tool</option><option>Activity</option></select>' +
     '<button type="button" class="ux-labs-btn" id="uxLabsBtn" aria-pressed="false">Labs</button>';
   /* search lives on its own full-width row inside the sticky bar,
      under the title row — the title row stays one compact line */
@@ -15614,7 +15620,7 @@ window.BBKind = (function () {
         '<div class="ux-demo-row"><label class="fld">Gate <select id="uxDemoGate"><option>AND</option><option>OR</option><option>XOR</option><option>NAND</option><option>NOR</option><option>NOT</option></select></label>' +
         '<button type="button" class="ux-bigbtn" id="uxDemoA" aria-pressed="true">A = 1</button>' +
         '<button type="button" class="ux-bigbtn" id="uxDemoB" aria-pressed="false">B = 0</button>' +
-        '<span class="ux-lamp" id="uxDemoLamp" aria-hidden="true"></span><b id="uxDemoOut">Y = 0</b></div>' +
+        '<span class="ux-lamp" id="uxDemoLamp" aria-hidden="true"></span><b id="uxDemoOut" role="status" aria-live="polite" aria-atomic="true">Y = 0</b></div>' +
         '<p class="ux-note" id="uxDemoLine" style="margin:8px 0 0"></p></div>' +
       '<div class="ux-start"><h3>Start here — your first three steps</h3>' +
         '<button type="button" class="ux-step" id="uxStep1"><b class="ux-n">1</b><span><b>Try the demo</b> — one gate deciding, about 2 minutes.</span></button>' +
@@ -15632,7 +15638,7 @@ window.BBKind = (function () {
     $J("uxDemoA").textContent = "A = " + demo.A; $J("uxDemoA").setAttribute("aria-pressed", demo.A ? "true" : "false");
     $J("uxDemoB").textContent = "B = " + demo.B; $J("uxDemoB").setAttribute("aria-pressed", demo.B ? "true" : "false");
     $J("uxDemoB").style.display = demo.gate === "NOT" ? "none" : "";
-    $J("uxDemoLine").textContent = demo.gate === "NOT" ? "NOT flips its one input: A " + demo.A + " → Y " + y + "." : demo.gate + " of A " + demo.A + " and B " + demo.B + " gives Y " + y + ". Every circuit on this site is gates wired together like this — nothing is faked, the outputs are computed.";
+    $J("uxDemoLine").textContent = demo.gate === "NOT" ? "NOT flips its one input: A " + demo.A + " → Y " + y + "." : demo.gate + " of A " + demo.A + " and B " + demo.B + " gives Y " + y + ". This gate output is computed from the selected inputs. Other activities state their own models and assumptions.";
   }
   $J("uxDemoGate").addEventListener("change", e => { demo.gate = e.target.value; demoRender(); });
   $J("uxDemoA").addEventListener("click", () => { demo.A ^= 1; demoRender(); });
@@ -15739,6 +15745,9 @@ window.BBKind = (function () {
   const THUMB_BY_TYPE = { Lab: "lab", Breadboard: "board", Arduino: "chip", Project: "chip", Challenge: "target", Sandbox: "gate", Concept: "bulb", Simulator: "wave", Tool: "wave", Activity: "gate" };
   const gallery = document.createElement("section"); gallery.className = "card ux-gallery"; gallery.id = "uxGallery";
   modlist.after(gallery);
+  const copyStatus = document.createElement("div"); copyStatus.id = "fgsCopyStatus";
+  copyStatus.className = "ux-visually-hidden"; copyStatus.setAttribute("role", "status"); copyStatus.setAttribute("aria-live", "polite"); copyStatus.setAttribute("aria-atomic", "true");
+  gallery.after(copyStatus);
   let labsOnly = false;
   function labTotalCount() {
     return Array.prototype.slice.call(document.querySelectorAll("#menuList .menu-item")).filter(it => inferType(it) === "Lab").length;
@@ -15777,10 +15786,12 @@ window.BBKind = (function () {
         if (lf && level !== lf) return;
         if (q && !(window.__fgsQMatch ? window.__fgsQMatch(hay, q) : hay.indexOf(q) >= 0) && !(window.__fgsForceKeys && window.__fgsForceKeys.has(it.dataset.key))) return;
         shown++;
-        const card = document.createElement("button"); card.type = "button"; card.className = "ux-act";
+        const card = document.createElement("div"); card.className = "ux-act";
+        const open = document.createElement("button"); open.type = "button"; open.className = "ux-open";
+        card.appendChild(open);
         card.dataset.key = it.dataset.key || "";
         if (!filtering && idx >= 9) card.classList.add("ux-extra"); card.hidden = !filtering && idx >= 9;
-        card.innerHTML = '<span class="ux-thumb" aria-hidden="true">' + (THUMBS[THUMB_BY_TYPE[type]] || THUMBS.gate) + '</span>' +
+        open.innerHTML = '<span class="ux-thumb" aria-hidden="true">' + (THUMBS[THUMB_BY_TYPE[type]] || THUMBS.gate) + '</span>' +
           '<span class="ux-main"><span class="ux-title">' + (idx + 1) + ". " + escJ(label) + '</span>' +
           (hint ? '<span class="ux-out">' + escJ(hint) + "</span>" : "") +
           '<span class="ux-meta"><span class="ux-badge">' + type + "</span>" +
@@ -18029,7 +18040,7 @@ html[data-theme="blueprint"]{--crit:#fda4af}
      navigation at window capture time, ahead of Round J, and keep pruning
      on a short interval so the store cannot stay poisoned between actions. */
   window.addEventListener("click", e => {
-    const t = e.target; if (!t || !t.closest) return;
+    const t = e.target; if (!t || !t.closest || t.closest(".fgs-cl")) return;
     const mi = t.closest(".menu-item");
     if (mi && mi.dataset.key) { navigateTo(mi.dataset.key); return; }
     const card = t.closest(".ux-act");
@@ -19854,7 +19865,7 @@ table.tt tr.mu-cur td{background:var(--amber-soft);font-weight:700}
 <style>
 /* ===== Round W — findability: deep links, search upgrade, lazy gallery ===== */
 .fgs-lazy{border:1px dashed var(--line2);border-radius:10px;padding:16px;color:var(--muted);font-size:13.5px;margin-top:4px}
-.fgs-cl{display:inline-flex;align-items:center;min-height:32px;padding:2px 4px;font-size:12px;font-weight:700;color:var(--amber);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.fgs-cl{display:inline-flex;align-self:flex-start;align-items:center;min-height:44px;padding:4px 8px;margin-left:51px;border:0;border-radius:6px;background:transparent;font:inherit;font-size:12px;font-weight:700;color:var(--amber);cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-align:left;max-width:calc(100% - 51px)}
 .fgs-cl:hover{color:var(--ink)}
 .fgs-hl{outline:3px solid var(--amber) !important;outline-offset:3px;border-radius:10px}
 .fgs-note{margin:10px 16px 0;font-size:13.5px;color:var(--muted)}
@@ -20085,8 +20096,15 @@ table.tt tr.mu-cur td{background:var(--amber-soft);font-weight:700}
 
   function copyLinkFor(key, statusEl) {
     const link = location.href.split("#")[0] + "#a=" + key;
-    try { history.replaceState(null, "", "#a=" + key); } catch (e) { /* sandbox */ }
-    const done = ok => { if (statusEl) statusEl.textContent = ok ? "Link copied ✓" : "Link is in the address bar — copy it from there"; };
+    const done = ok => {
+      let message = "Link copied ✓";
+      if (!ok) {
+        try { history.replaceState(null, "", "#a=" + key); message = "Link is in the address bar — copy it from there"; }
+        catch (e) { message = "Could not copy the link — try again in your browser"; }
+      }
+      if (statusEl) statusEl.textContent = message;
+      const announce = $W("fgsCopyStatus"); if (announce) announce.textContent = (statusEl && statusEl.getAttribute("aria-label") || "Activity link") + ": " + message;
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(() => done(true), () => done(false));
     else done(false);
   }
@@ -20097,12 +20115,13 @@ table.tt tr.mu-cur td{background:var(--amber-soft);font-weight:700}
       if (card.querySelector(".fgs-cl")) return;
       const key = card.dataset.key; if (!key) return;
       const main = card.querySelector(".ux-main"); if (!main) return;
-      const s = document.createElement("span");
-      s.className = "fgs-cl"; s.setAttribute("role", "button"); s.tabIndex = -1;
+      const s = document.createElement("button");
+      s.className = "fgs-cl"; s.type = "button";
       s.textContent = "Copy link"; s.title = "Copy a direct link to this activity";
-      s.setAttribute("aria-label", "Copy link to this activity");
+      const title = card.querySelector(".ux-title");
+      s.setAttribute("aria-label", "Copy link to " + (title ? title.textContent : "this activity"));
       s.addEventListener("click", ev => { ev.stopPropagation(); ev.preventDefault(); copyLinkFor(key, s); });
-      main.appendChild(s);
+      card.appendChild(s);
     });
     /* breadboard queries rank breadboard cards first in their group */
     const inp = $W("uxSearch");
