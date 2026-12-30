@@ -11,19 +11,19 @@
 <link rel="icon" type="image/svg+xml" href="icon.svg" />
 <title>From Gates to Systems — Interactive Digital Logic & Computer Systems</title>
 <meta name="author" content="Ebuka Philip Oguchi">
-<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
+<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 324 activities." />
 <link rel="canonical" href="https://fromgatestosystems.com/" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="From Gates to Systems" />
 <meta property="og:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
+<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 324 activities." />
 <meta property="og:url" content="https://fromgatestosystems.com/" />
 <meta property="og:image" content="https://fromgatestosystems.com/icon-512.png" />
 <meta property="og:image:width" content="512" />
 <meta property="og:image:height" content="512" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
+<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 324 activities." />
 <meta name="twitter:image" content="https://fromgatestosystems.com/icon-512.png" />
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -47720,6 +47720,565 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
       !!document.querySelector('#menuList .menu-item[data-key="lora-chirp-lab"]') &&
       !!document.querySelector('#menuList .menu-item[data-key="totp-lab"]') &&
       !!document.querySelector('#menuList .menu-item[data-key="two-phase-commit-lab"]')
+  };
+
+})();
+</script>
+<style>
+/* ===== Round BN — OFDM, DVFS, eye diagram ===== */
+.bn-plot{max-width:760px;margin:10px 0}
+.bn-plot svg{width:100%;height:auto;display:block;background:var(--panel2);border:1.4px solid var(--line2);border-radius:8px}
+.bn-axis{stroke:var(--line2);stroke-width:1}
+.bn-bar{fill:var(--teal)}
+.bn-bar-null{fill:var(--red)}
+.bn-thresh{stroke:var(--red);stroke-width:1.6;stroke-dasharray:6 4}
+.bn-eye{fill:none;stroke:var(--teal);stroke-width:1.4;opacity:.55}
+.bn-sample{stroke:var(--amber);stroke-width:1.6;stroke-dasharray:5 4}
+.bn-best{fill:var(--green)}
+</style>
+<script>
+/* ================================================================
+   ROUND BN — three new labs (2026-12-30, Oguchi: build all):
+   1) ofdm-lab — OFDM subcarriers + cyclic prefix: multipath
+      echo nulls some subcarriers, CP shorter than the echo
+      delay lets inter-symbol interference return, CP length
+      priced in throughput (Boards, after totp-lab).
+   2) dvfs-lab — DVFS power/energy per task, P = alpha*C*V^2*f:
+      race-to-idle vs slow-and-steady over a fixed window
+      (Computer Architecture, after systolic-array).
+   3) eye-diagram-lab — overlay bit periods into an eye; jitter,
+      limited bandwidth and noise close it, equalisation and
+      bandwidth reopen it (Boards, after ofdm-lab).
+   Everything loads paused; controls locked until prediction.
+   ================================================================ */
+(function roundBN() {
+  const $BN = id => document.getElementById(id);
+  function jumpBN(id) { const el = id && $BN(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function sayBN(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBN(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBN(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bnval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBN(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBN(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBN(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function addMenuItemBN(groupName, afterKey, spec) {
+    const list = $BN("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BN("menuPanel"); if (p) p.hidden = true; const mb = $BN("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  function quizBlockBN(p) {
+    return '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+      '<div class="lab-check"><span class="lab-check-q" id="' + p + '-q"></span><span id="' + p + '-opts"></span>' +
+      '<button type="button" class="btn" id="' + p + '-newq">Another question</button>' +
+      '<div class="lab-check-fb" id="' + p + '-fb" aria-live="polite"></div></div>';
+  }
+  function cardBN(id, afterId) {
+    const sec = document.createElement("section");
+    sec.className = "card stage-card"; sec.id = id; sec.style.marginTop = "16px";
+    const anchor = $BN(afterId);
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sec, anchor.nextSibling);
+    else { const cv = $BN("circuitsView"); if (cv) cv.appendChild(sec); }
+    return sec;
+  }
+
+  /*BN-PURE-START*/
+  /* ============ 1) OFDM model ============
+     N subcarriers, one echo: h = delta(0) + a*delta(d).
+     Subcarrier k sees H_k = 1 + a*exp(-j*2*pi*k*d/N), so
+     |H_k| ripples between 1-a and 1+a and hits exact nulls
+     when a = 1 and the echo arrives half a cycle late.
+     A cyclic prefix of length CP >= d absorbs the echo:
+     the linear convolution looks circular and each
+     subcarrier is one complex multiply. CP < d leaves
+     (d-CP) samples of the previous symbol in the FFT
+     window: inter-symbol (and inter-carrier) interference.
+     Throughput price: only N/(N+CP) of airtime is new data. */
+  const BN_OFDM_N = 16, BN_NULL = 0.35;
+  function bnOfdm(delay, cp, echo) {
+    const gains = [];
+    for (let k = 0; k < BN_OFDM_N; k++) {
+      const ph = 2 * Math.PI * k * delay / BN_OFDM_N;
+      gains.push(Math.hypot(1 + echo * Math.cos(ph), echo * Math.sin(ph)));
+    }
+    const nulled = gains.filter(g => g < BN_NULL).length;
+    const usable = BN_OFDM_N - nulled;
+    const eff = BN_OFDM_N / (BN_OFDM_N + cp);
+    const isi = delay > cp ? (delay - cp) / BN_OFDM_N * (echo * echo) / (1 + echo * echo) : 0;
+    return { delay, cp, echo, gains, nulled, usable, eff, isi,
+             bitsPerSym: 2 * usable * eff,
+             minGain: Math.min.apply(null, gains), maxGain: Math.max.apply(null, gains) };
+  }
+  function bnOfdmVerify() {
+    const nullCase = bnOfdm(4, 4, 1.0);          // exact nulls exist
+    const covered = bnOfdm(4, 4, 0.9);           // CP = delay: no ISI
+    const short = bnOfdm(4, 2, 0.9);             // CP < delay: ISI back
+    const noCp = bnOfdm(0, 0, 0.9), longCp = bnOfdm(0, 16, 0.9);
+    return { pass: nullCase.minGain < 1e-9 && nullCase.nulled > 0 &&
+                   covered.isi === 0 && short.isi > 0 &&
+                   Math.abs(noCp.eff - 1) < 1e-12 && Math.abs(longCp.eff - 0.5) < 1e-12 &&
+                   covered.bitsPerSym > short.bitsPerSym * 0, // sanity: positive
+             minGain: +nullCase.minGain.toFixed(4), nulled: nullCase.nulled,
+             isiShort: +(short.isi * 100).toFixed(2), effCp4: +(covered.eff * 100).toFixed(1) };
+  }
+
+  /* ============ 2) DVFS model ============
+     Dynamic power P_dyn = alpha*C*V^2*f (here alpha*C folded
+     to 6 W per V^2.GHz). Leakage here 8*V watts. A fixed
+     workload of W gigacycles takes t = W/f. Compare total
+     energy over a fixed window (the slowest point's time):
+     run, then idle at P_idle for the rest. Dynamic energy
+     per task is alpha*C*V^2*W: frequency cancels, voltage
+     is squared. Leakage and idle reward finishing sooner,
+     so the optimum is generally neither extreme. */
+  const BN_DVFS_PTS = [
+    { v: 0.85, f: 1.0 }, { v: 0.90, f: 1.5 }, { v: 0.95, f: 2.0 },
+    { v: 1.00, f: 2.5 }, { v: 1.05, f: 3.0 }
+  ];
+  function bnDvfs(cyclesG, idleW) {
+    const windowS = cyclesG / BN_DVFS_PTS[0].f;
+    const rows = BN_DVFS_PTS.map(p => {
+      const pDyn = 6 * p.v * p.v * p.f, pLeak = 8 * p.v, t = cyclesG / p.f;
+      const eActive = (pDyn + pLeak) * t;
+      const eWindow = eActive + idleW * Math.max(0, windowS - t);
+      return { v: p.v, f: p.f, pDyn, pLeak, t, eActive, eWindow,
+               eDynTask: 6 * p.v * p.v * cyclesG };
+    });
+    let best = 0;
+    rows.forEach((r, i) => { if (r.eWindow < rows[best].eWindow) best = i; });
+    return { cyclesG, idleW, windowS, rows, best };
+  }
+  function bnDvfsVerify() {
+    const m = bnDvfs(3, 1);
+    const ratio = (6 * 1.0 * 1.0 * 2) / (6 * 0.5 * 0.5 * 2); // V double, same f
+    return { pass: Math.abs(ratio - 4) < 1e-12 && m.best > 0 && m.best < m.rows.length - 1 &&
+                   Math.abs(m.rows[0].t - 3) < 1e-12 && Math.abs(m.rows[4].t - 1) < 1e-12 &&
+                   m.rows[4].eDynTask > m.rows[0].eDynTask,
+             bestF: m.rows[m.best].f, bestE: +m.rows[m.best].eWindow.toFixed(1),
+             slowE: +m.rows[0].eWindow.toFixed(1), fastE: +m.rows[4].eWindow.toFixed(1) };
+  }
+
+  /* ============ 3) Eye-diagram model ============
+     NRZ bits through a first-order channel (time constant
+     tau, in unit intervals), transition times jittered by a
+     seeded gaussian, additive noise at the sampler. Eye
+     height/width are the standard margin summary; the
+     error count is a seeded Monte Carlo at the centre
+     sample. Equalisation is modelled as a smaller effective
+     tau and slightly less noise: it boosts the high
+     frequencies the channel took away. */
+  function bnRng(seed) {
+    let s = seed >>> 0;
+    return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  }
+  function bnGauss(rng) {
+    let u = 0, v = 0;
+    while (!u) u = rng();
+    while (!v) v = rng();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  const BN_EYE_TAU = { low: 0.28, med: 0.16, high: 0.08 };
+  function bnEye(jitter, bw, eq, noise) {
+    let tau = BN_EYE_TAU[bw]; if (eq) tau *= 0.55;
+    const sigma = eq ? noise * 0.8 : noise;
+    const height = Math.max(0, (1 - 2 * Math.exp(-0.5 / tau)) * (1 - 2.2 * jitter));
+    const width = Math.max(0, 1 - 2 * jitter - tau);
+    const rng = bnRng(20261230);
+    let errors = 0; const trials = 2000;
+    for (let i = 0; i < trials; i++) {
+      if (bnGauss(rng) * sigma > height / 2) errors++;
+    }
+    return { jitter, bw, eq, noise, tau, height, width, errors, trials };
+  }
+  function bnEyeTraces(jitter, bw, eq) {
+    let tau = BN_EYE_TAU[bw]; if (eq) tau *= 0.55;
+    const rng = bnRng(987123);
+    const bits = []; for (let i = 0; i < 90; i++) bits.push(rng() < 0.5 ? -1 : 1);
+    const jit = bits.map(() => bnGauss(rng) * jitter);
+    const traces = [];
+    for (let b = 2; b < 62; b++) {
+      const pts = []; let y = bits[b - 1];
+      for (let sIdx = 0; sIdx <= 24; sIdx++) {
+        const t = sIdx / 24;               // 0..1 UI across the eye
+        const target = t < 0.5 + jit[b] ? bits[b - 1] : bits[b];
+        const dt = 1 / 24;
+        y += (target - y) * (1 - Math.exp(-dt / tau));
+        pts.push([t, y]);
+      }
+      traces.push(pts);
+    }
+    return traces;
+  }
+  function bnEyeVerify() {
+    const clean = bnEye(0, "high", false, 0.02);
+    const bad = bnEye(0.2, "low", false, 0.12);
+    const eqd = bnEye(0.1, "low", true, 0.06), uneqd = bnEye(0.1, "low", false, 0.06);
+    const jit = bnEye(0.2, "med", false, 0.06), nojit = bnEye(0, "med", false, 0.06);
+    return { pass: clean.errors === 0 && bad.errors > 0 && eqd.height > uneqd.height &&
+                   jit.height < nojit.height && jit.width < nojit.width,
+             cleanH: +clean.height.toFixed(3), badErr: bad.errors,
+             eqH: +eqd.height.toFixed(3), uneqH: +uneqd.height.toFixed(3) };
+  }
+  /*BN-PURE-END*/
+
+  const BN_OFDM_V = bnOfdmVerify();
+  const BN_DVFS_V = bnDvfsVerify();
+  const BN_EYE_V = bnEyeVerify();
+
+  /* ============ 1) OFDM UI ============ */
+  const ofdm = { answered: false, delay: 4, cp: 2, echo: 0.9 };
+  const ofdmSec = cardBN("ofdmCard", "twoPhaseCommitCard");
+  ofdmSec.innerHTML =
+    '<span class="stage-tag">Boards, Modulation &amp; Projects · OFDM and the cyclic prefix</span>' +
+    "<h2>OFDM — many narrow channels, one guard interval</h2>" +
+    '<p class="what">Wi-Fi and 5G do not send one fast stream down a wide, echoing channel. They split it across many <b>orthogonal subcarriers</b>, each so narrow that the channel across it is nearly flat: one complex number per subcarrier, which the receiver divides out. An <b>echo</b> (a delayed copy, off a wall or building) makes that number ripple with frequency — some subcarriers arrive strong, some are <b>nulled</b> where the echo cancels the direct path, and coding plus bit-loading simply route around the dead ones. The catch is the previous symbol\'s echo bleeding into this one. The fix is the <b>cyclic prefix</b>: copy the tail of each symbol to its front as a guard interval. If the prefix is at least as long as the echo delay, the bleed lands in the guard and the FFT window sees a clean circular convolution. Shorter than the delay, <b>inter-symbol interference</b> returns. The prefix is not free: it carries no new data, so its length is priced directly in throughput. Shorten it below the echo delay and watch the interference meter.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Echo delay:</span><span class="seg" role="group" aria-label="Echo delay in samples" id="bnO-delaySeg"></span>' +
+    '<span style="font-size:13px">Cyclic prefix:</span><span class="seg" role="group" aria-label="Cyclic prefix length in samples" id="bnO-cpSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Echo strength:</span><span class="seg" role="group" aria-label="Echo strength relative to direct path" id="bnO-echoSeg"></span></div>' +
+    '<div class="seq-state" id="bnO-state" aria-live="polite"></div>' +
+    '<div class="bn-plot" id="bnO-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bnO-table" aria-label="OFDM usable subcarriers, efficiency, interference and bits per symbol"></table></div>' +
+    '<div class="decimal-line" id="bnO-verify" aria-live="polite"></div>' +
+    quizBlockBN("bnO") +
+    '<details class="adv-only"><summary>Advanced — orthogonality, bit-loading and why the prefix is cyclic</summary>' +
+    "<p>Subcarriers are spaced by exactly 1/T where T is the useful symbol time, so each one sits at a null of every other one's spectrum: orthogonality is arithmetic, not filtering, and one FFT separates all of them. The prefix is a copy of the symbol's own tail, not zeros, precisely so that the echo of the symbol wraps around and the received window is a circular convolution — which is what makes each subcarrier a single complex multiply instead of a matrix. Real systems estimate each subcarrier from pilot tones, then bit-load: strong subcarriers carry 64-QAM or denser, weak ones QPSK, nulled ones nothing, and the code spreads information so a few dead subcarriers cost rate, not the link. Typical prefixes run about a quarter of the symbol (802.11 uses 0.8 µs guard on a 3.2 µs symbol): long enough for indoor echoes, short enough that the throughput tax stays near 20%. Outdoor and broadcast systems with longer echoes pay for longer prefixes or longer symbols — the same trade, priced the same way.</p></details>";
+  function ofdmRender() {
+    const m = bnOfdm(ofdm.delay, ofdm.cp, ofdm.echo);
+    ofdmSec.querySelector("#bnO-state").innerHTML =
+      "Echo delay <b>" + m.delay + " samples</b>, prefix <b>" + m.cp + "</b>: " +
+      (m.isi === 0
+        ? "the guard absorbs the echo — <b>no inter-symbol interference</b>. "
+        : "the prefix is <b>" + (m.delay - m.cp) + " samples short</b>, so the previous symbol bleeds in: interference ≈ <b>" + (m.isi * 100).toFixed(1) + "%</b> of signal power. ") +
+      "<b>" + m.nulled + " of 16</b> subcarriers are nulled (gain &lt; " + BN_NULL + ") and carry nothing; the other <b>" + m.usable +
+      "</b> divide out their channel number and work. Airtime efficiency <b>" + (m.eff * 100).toFixed(0) +
+      "%</b>, so at QPSK on usable subcarriers this symbol delivers ≈ <b>" + m.bitsPerSym.toFixed(1) + " bits</b>.";
+    const W = 720, H = 250, x0 = 56, x1 = 700, yTop = 30, yBot = 205;
+    const bw2 = (x1 - x0) / BN_OFDM_N;
+    const Y = g => yBot - (g / 2.1) * (yBot - yTop);
+    let bars = "";
+    m.gains.forEach((g, k) => {
+      bars += '<rect x="' + (x0 + k * bw2 + 3).toFixed(1) + '" y="' + Y(g).toFixed(1) +
+        '" width="' + (bw2 - 6).toFixed(1) + '" height="' + (yBot - Y(g)).toFixed(1) +
+        '" class="' + (g < BN_NULL ? "bn-bar-null" : "bn-bar") + '"><title>subcarrier ' + k + ", gain " + g.toFixed(2) + "</title></rect>";
+    });
+    ofdmSec.querySelector("#bnO-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Per-subcarrier channel gain for sixteen OFDM subcarriers; red bars are nulled subcarriers below the usable threshold">' +
+      '<line x1="' + x0 + '" y1="' + yTop + '" x2="' + x0 + '" y2="' + yBot + '" class="bn-axis"/>' +
+      '<line x1="' + x0 + '" y1="' + yBot + '" x2="' + x1 + '" y2="' + yBot + '" class="bn-axis"/>' +
+      bars +
+      '<line x1="' + x0 + '" y1="' + Y(BN_NULL) + '" x2="' + x1 + '" y2="' + Y(BN_NULL) + '" class="bn-thresh"/>' +
+      '<text x="' + (x1 - 190) + '" y="' + (Y(BN_NULL) - 6) + '" font-size="13" fill="var(--ink)">usable threshold ' + BN_NULL + "</text>" +
+      '<text x="4" y="' + (yTop + 4) + '" font-size="13" fill="var(--ink)">|H|</text>' +
+      '<text x="' + x0 + '" y="' + (H - 16) + '" font-size="13" fill="var(--ink)">subcarrier 0</text>' +
+      '<text x="' + (x1 - 96) + '" y="' + (H - 16) + '" font-size="13" fill="var(--ink)">subcarrier 15</text></svg>';
+    ofdmSec.querySelector("#bnO-table").innerHTML =
+      "<tr><th>Echo delay</th><th>Prefix</th><th>Nulled</th><th>Usable</th><th>Efficiency N/(N+CP)</th><th>ISI ≈</th><th>Bits/symbol (QPSK)</th></tr>" +
+      "<tr><td>" + m.delay + "</td><td><b>" + m.cp + "</b></td><td>" + m.nulled + "</td><td>" + m.usable +
+      "</td><td>" + (m.eff * 100).toFixed(0) + "%</td><td>" + (m.isi === 0 ? "0" : (m.isi * 100).toFixed(1) + "%") +
+      "</td><td><b>" + m.bitsPerSym.toFixed(1) + "</b></td></tr>";
+    ofdmSec.querySelector("#bnO-verify").innerHTML =
+      "Load-time check: a full-strength echo at delay 4 nulls subcarriers exactly (min gain <b>" + BN_OFDM_V.minGain +
+      "</b>, <b>" + BN_OFDM_V.nulled + "</b> nulled); prefix 2 against delay 4 leaves ISI ≈ <b>" + BN_OFDM_V.isiShort +
+      "%</b>, prefix 4 leaves <b>0</b> at <b>" + BN_OFDM_V.effCp4 + "%</b> efficiency.";
+    const dis = !ofdm.answered;
+    ofdmSec.querySelectorAll("#bnO-delaySeg button, #bnO-cpSeg button, #bnO-echoSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBN(ofdmSec.querySelector("#bnO-delaySeg"),
+    [0, 2, 4, 8].map(d => ({ v: d, label: d + " samples" })), 4,
+    v => { ofdm.delay = Number(v); ofdmRender(); });
+  segBN(ofdmSec.querySelector("#bnO-cpSeg"),
+    [0, 2, 4, 8, 16].map(c => ({ v: c, label: c + " samples" })), 2,
+    v => { ofdm.cp = Number(v); ofdmRender(); });
+  segBN(ofdmSec.querySelector("#bnO-echoSeg"),
+    [{ v: 0.5, label: "0.5× direct" }, { v: 0.9, label: "0.9×" }, { v: 1.0, label: "1.0× (full)" }], 0.9,
+    v => { ofdm.echo = Number(v); ofdmRender(); });
+  askQuizBN(ofdmSec, "bnO", [
+    { q: "Predict first: echo delay is 4 samples and you shorten the prefix from 4 to 2. What returns, and what do you gain?",
+      opts: ["Nothing changes; the prefix is padding",
+             "Inter-symbol interference returns, and throughput rises because less airtime is guard",
+             "The nulled subcarriers come back"],
+      a: 1, why: "The prefix must cover the echo delay. At 2 against a delay of 4, two samples of the previous symbol sit inside the FFT window and smear across subcarriers. In exchange, efficiency rises from 16/20 to 16/18 — the guard interval is priced in throughput, which is why systems size it to the expected echo, no longer." },
+    { q: "Predict first: a full-strength echo nulls some subcarriers completely. The link…",
+      opts: ["Fails — any dead subcarrier kills OFDM",
+             "Survives: coding and bit-loading route around nulled subcarriers; only rate is lost",
+             "Survives only if the prefix is lengthened"],
+      a: 1, why: "That is the point of splitting the channel. Each subcarrier is independent, pilots measure which are dead, and the code spreads data so the surviving subcarriers carry the message at reduced rate. A single-carrier system in the same null has nowhere to hide; OFDM loses a few lanes of a wide road." },
+    { q: "Predict first: why is the prefix a copy of the symbol's tail instead of zeros?",
+      opts: ["Zeros would waste transmit power",
+             "The copy makes the echo wrap around, so the received window is a circular convolution and each subcarrier is one complex multiply",
+             "Copies are easier to generate than zeros"],
+      a: 1, why: "With a cyclic prefix, the delayed echo of the symbol's end lands on its own beginning inside the FFT window. Circular convolution is diagonalised by the FFT, so equalising the whole channel collapses to dividing each subcarrier by one measured number. Zero padding would still guard against interference but break that clean algebra." }
+  ], ofdm, ofdmRender);
+  ofdmRender();
+
+  /* ============ 2) DVFS UI ============ */
+  const dvfs = { answered: false, cyclesG: 3, idleW: 1, sel: 2 };
+  const dvfsSec = cardBN("dvfsCard", "ofdmCard");
+  dvfsSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · DVFS power and energy</span>' +
+    "<h2>DVFS — voltage is the expensive knob</h2>" +
+    '<p class="what">A CMOS core burns dynamic power <b>P = αCV²f</b>: every cycle charges and discharges capacitances, the energy per switch grows with the <b>square</b> of supply voltage, and frequency only sets how often you pay it. That one equation runs every phone and laptop. Lower the clock alone and power falls but the task takes proportionally longer, so <b>energy per task barely moves</b>; lower the voltage with it and energy per task falls quadratically. But slower is not always cheaper: <b>leakage</b> power is paid for every second the core is awake, and finishing early lets it sleep at idle power. So <b>race-to-idle</b> (fast, then sleep) and <b>slow-and-steady</b> (minimum voltage, no idle) each win in some regime, and the cheapest point is often in between. Run the fixed workload at each voltage/frequency point and compare <b>total energy over the window</b>, not watts.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Workload:</span><span class="seg" role="group" aria-label="Workload size in gigacycles" id="bnD-workSeg"></span>' +
+    '<span style="font-size:13px">Idle power:</span><span class="seg" role="group" aria-label="Idle sleep power in watts" id="bnD-idleSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Operating point:</span><span class="seg" role="group" aria-label="Voltage frequency operating point" id="bnD-ptSeg"></span></div>' +
+    '<div class="seq-state" id="bnD-state" aria-live="polite"></div>' +
+    '<div class="bn-plot" id="bnD-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bnD-table" aria-label="DVFS operating points: power, time, active energy and total window energy"></table></div>' +
+    '<div class="decimal-line" id="bnD-verify" aria-live="polite"></div>' +
+    quizBlockBN("bnD") +
+    '<details class="adv-only"><summary>Advanced — why voltage and frequency move together, and where the model bends</summary>' +
+    "<p>Frequency cannot drop voltage arbitrarily: gate delay grows as voltage falls toward threshold, so each frequency has a minimum voltage that still meets timing — drop voltage without dropping frequency and the core starts computing wrong answers, which is why DVFS points are paired and why undervolting crashes machines. Real governors (ondemand, schedutil, Intel Speed Shift) pick points from utilisation history, and modern SoCs add per-core domains, deep sleep states with microsecond entry costs, and energy-aware scheduling that places work on efficient cores first. The model here folds αC into one constant and leakage into a linear term; real leakage grows steeply with temperature, which is why a hot chip throttles and why race-to-idle looks better the leakier the silicon. The invariant that survives every refinement: dynamic energy per task scales with V², so the lowest voltage that meets the deadline is usually near the answer — the deadline, not the clock, is the real input.</p></details>";
+  function dvfsRender() {
+    const m = bnDvfs(dvfs.cyclesG, dvfs.idleW);
+    const r = m.rows[dvfs.sel], best = m.rows[m.best];
+    dvfsSec.querySelector("#bnD-state").innerHTML =
+      "At <b>" + r.v.toFixed(2) + " V / " + r.f.toFixed(1) + " GHz</b> the " + m.cyclesG +
+      "-gigacycle task takes <b>" + r.t.toFixed(2) + " s</b> at <b>" + (r.pDyn + r.pLeak).toFixed(1) +
+      " W</b> (dynamic " + r.pDyn.toFixed(1) + " W + leakage " + r.pLeak.toFixed(1) +
+      " W), then idles. Total window energy <b>" + r.eWindow.toFixed(1) + " J</b>. " +
+      (dvfs.sel === m.best
+        ? "That is the cheapest point here — neither the fastest nor the slowest."
+        : "Cheapest here is <b>" + best.v.toFixed(2) + " V / " + best.f.toFixed(1) + " GHz</b> at <b>" + best.eWindow.toFixed(1) + " J</b>.");
+    const W = 720, H = 250, x0 = 56, x1 = 700, yTop = 30, yBot = 205;
+    const maxE = Math.max.apply(null, m.rows.map(x => x.eWindow)) * 1.12;
+    const bw2 = (x1 - x0) / m.rows.length;
+    const Y = e => yBot - (e / maxE) * (yBot - yTop);
+    let bars = "";
+    m.rows.forEach((x, i) => {
+      bars += '<rect x="' + (x0 + i * bw2 + 14).toFixed(1) + '" y="' + Y(x.eWindow).toFixed(1) +
+        '" width="' + (bw2 - 28).toFixed(1) + '" height="' + (yBot - Y(x.eWindow)).toFixed(1) +
+        '" class="' + (i === m.best ? "bn-best" : "bn-bar") + '"' +
+        (i === dvfs.sel ? ' stroke="var(--ink)" stroke-width="2.4"' : "") +
+        "><title>" + x.v.toFixed(2) + " V, " + x.f.toFixed(1) + " GHz, " + x.eWindow.toFixed(1) + " J</title></rect>" +
+        '<text x="' + (x0 + i * bw2 + bw2 / 2 - 26).toFixed(1) + '" y="' + (Y(x.eWindow) - 7).toFixed(1) +
+        '" font-size="13" fill="var(--ink)">' + x.eWindow.toFixed(1) + " J</text>" +
+        '<text x="' + (x0 + i * bw2 + bw2 / 2 - 34).toFixed(1) + '" y="' + (H - 16) +
+        '" font-size="13" fill="var(--ink)">' + x.v.toFixed(2) + "V/" + x.f.toFixed(1) + "G</text>";
+    });
+    dvfsSec.querySelector("#bnD-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Total window energy in joules for each DVFS operating point; green bar is cheapest, outlined bar is selected">' +
+      '<line x1="' + x0 + '" y1="' + yTop + '" x2="' + x0 + '" y2="' + yBot + '" class="bn-axis"/>' +
+      '<line x1="' + x0 + '" y1="' + yBot + '" x2="' + x1 + '" y2="' + yBot + '" class="bn-axis"/>' + bars +
+      '<text x="2" y="' + (yTop + 4) + '" font-size="13" fill="var(--ink)">joules</text></svg>';
+    dvfsSec.querySelector("#bnD-table").innerHTML =
+      "<tr><th>Point</th><th>P dynamic</th><th>P leakage</th><th>Time</th><th>Active energy</th><th>Window energy</th></tr>" +
+      m.rows.map((x, i) =>
+        "<tr" + (i === dvfs.sel ? ' style="font-weight:700"' : "") + "><td>" + x.v.toFixed(2) + " V / " + x.f.toFixed(1) +
+        " GHz" + (i === m.best ? " ★" : "") + "</td><td>" + x.pDyn.toFixed(1) + " W</td><td>" + x.pLeak.toFixed(1) +
+        " W</td><td>" + x.t.toFixed(2) + " s</td><td>" + x.eActive.toFixed(1) + " J</td><td><b>" +
+        x.eWindow.toFixed(1) + " J</b></td></tr>").join("");
+    dvfsSec.querySelector("#bnD-verify").innerHTML =
+      "Load-time check: 3 gigacycles at 1 W idle — slowest point <b>" + BN_DVFS_V.slowE + " J</b>, fastest <b>" +
+      BN_DVFS_V.fastE + " J</b>, cheapest is the middle point at <b>" + BN_DVFS_V.bestF + " GHz, " + BN_DVFS_V.bestE +
+      " J</b>. Doubling voltage at fixed frequency quadruples dynamic power, exactly.";
+    const dis = !dvfs.answered;
+    dvfsSec.querySelectorAll("#bnD-workSeg button, #bnD-idleSeg button, #bnD-ptSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBN(dvfsSec.querySelector("#bnD-workSeg"),
+    [{ v: 1, label: "1 gigacycle" }, { v: 3, label: "3 gigacycles" }, { v: 6, label: "6 gigacycles" }], 3,
+    v => { dvfs.cyclesG = Number(v); dvfsRender(); });
+  segBN(dvfsSec.querySelector("#bnD-idleSeg"),
+    [{ v: 0.2, label: "0.2 W deep sleep" }, { v: 1, label: "1 W" }, { v: 4, label: "4 W shallow" }], 1,
+    v => { dvfs.idleW = Number(v); dvfsRender(); });
+  segBN(dvfsSec.querySelector("#bnD-ptSeg"),
+    BN_DVFS_PTS.map((p, i) => ({ v: i, label: p.v.toFixed(2) + "V/" + p.f.toFixed(1) + "G" })), 2,
+    v => { dvfs.sel = Number(v); dvfsRender(); });
+  askQuizBN(dvfsSec, "bnD", [
+    { q: "Predict first: you halve the clock but keep voltage the same. Energy per task…",
+      opts: ["Halves — power halved",
+             "Barely changes dynamic energy (half the power, twice the time), and leakage energy doubles",
+             "Quarters, by the V² law"],
+      a: 1, why: "Dynamic energy per task is αCV² × cycles: frequency cancels. Halving f at fixed V halves watts and doubles seconds. The saving in DVFS comes from the voltage reduction the lower frequency permits — and leakage, paid per second awake, punishes going slow for its own sake." },
+    { q: "Predict first: idle sleep is nearly free (0.2 W) but leakage is high. Race-to-idle or slow-and-steady?",
+      opts: ["Slow-and-steady always wins on energy",
+             "Racing looks better: finishing early stops the leakage meter and sleep costs almost nothing",
+             "Identical — energy is energy"],
+      a: 1, why: "Leakage is rent paid per second awake. If sleep is cheap, the fastest point can win despite its V² penalty, because it pays leakage for one second instead of three. Raise idle power and the balance swings back — try both idle settings and watch the green bar move." },
+    { q: "Predict first: an undervolting tool drops voltage 10% at the same frequency and the machine crashes under load. Why?",
+      opts: ["The power supply cannot regulate that low",
+             "Gate delay grows as voltage falls; below the paired minimum, paths miss timing and logic computes wrong values",
+             "Leakage exceeds dynamic power"],
+      a: 1, why: "Each frequency has a minimum voltage at which the slowest path still settles within the cycle. DVFS points are those pairs. Shave voltage past the margin and setup times fail — first as rare wrong results, then as crashes. The V² saving is real only inside the timing envelope." }
+  ], dvfs, dvfsRender);
+  dvfsRender();
+
+  /* ============ 3) Eye-diagram UI ============ */
+  const eye = { answered: false, jitter: 0.1, bw: "med", eq: false, noise: 0.06 };
+  const eyeSec = cardBN("eyeDiagramCard", "dvfsCard");
+  eyeSec.innerHTML =
+    '<span class="stage-tag">Boards, Modulation &amp; Projects · eye diagram and jitter</span>' +
+    "<h2>Eye diagram — a digital signal is an analogue waveform</h2>" +
+    '<p class="what">An oscilloscope triggered on the bit clock overlays thousands of bit periods on top of each other. The result is the <b>eye</b>: the open space in the middle is the margin the receiver samples in — <b>eye height</b> is voltage margin against noise, <b>eye width</b> is timing margin against <b>jitter</b>, the random wobble of transition times. A bandwidth-limited channel rounds every edge, so bits bleed into their neighbours and the eye closes from the sides; noise thickens the traces and closes it from top and bottom. When the eye closes, the sampler starts guessing and errors appear. Two cures: more <b>bandwidth</b>, or <b>equalisation</b>, which boosts exactly the high frequencies the channel attenuated. Add jitter until the errors start, then reopen the eye.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Jitter:</span><span class="seg" role="group" aria-label="Timing jitter in unit intervals" id="bnE-jitSeg"></span>' +
+    '<span style="font-size:13px">Channel bandwidth:</span><span class="seg" role="group" aria-label="Channel bandwidth" id="bnE-bwSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Noise:</span><span class="seg" role="group" aria-label="Noise level" id="bnE-noiseSeg"></span>' +
+    '<span style="font-size:13px">Equalisation:</span><span class="seg" role="group" aria-label="Equalisation on or off" id="bnE-eqSeg"></span></div>' +
+    '<div class="seq-state" id="bnE-state" aria-live="polite"></div>' +
+    '<div class="bn-plot" id="bnE-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bnE-table" aria-label="Eye height, eye width and sampled error count"></table></div>' +
+    '<div class="decimal-line" id="bnE-verify" aria-live="polite"></div>' +
+    quizBlockBN("bnE") +
+    '<details class="adv-only"><summary>Advanced — jitter budgets, CDR and why equalisation is not free</summary>' +
+    "<p>Link budgets split jitter into random (gaussian, from thermal noise, unbounded tails) and deterministic (bounded, from crosstalk, reflections and duty-cycle distortion); standards quote total jitter at a bit-error ratio, because the eye that matters is the one at 10^-12, not the average. The receiver's clock-and-data recovery loop tracks slow jitter and only the untracked, high-frequency part closes the eye — which is why jitter tolerance is a frequency mask, not a single number. Equalisation comes in flavours: continuous-time linear equalisers boost high frequencies at the front end, feed-forward equalisers subtract weighted neighbours at the transmitter, and decision-feedback equalisers cancel post-cursor interference using already-decided bits without amplifying noise — at the cost of error propagation when a decision is wrong. Every high-speed link you own, from USB to 100G Ethernet, is this lab with the knobs set by negotiation and the eye kept open by training sequences.</p></details>";
+  function eyeRender() {
+    const m = bnEye(eye.jitter, eye.bw, eye.eq, eye.noise);
+    eyeSec.querySelector("#bnE-state").innerHTML =
+      "Jitter <b>" + m.jitter.toFixed(2) + " UI</b>, " + m.bw + " bandwidth" + (m.eq ? ", equalised" : "") +
+      ": eye height <b>" + m.height.toFixed(2) + "</b> of full swing, eye width <b>" + m.width.toFixed(2) +
+      " UI</b>. Sampling at the centre, <b>" + m.errors + " errors in " + m.trials + "</b> seeded trials" +
+      (m.errors === 0 ? " — the eye is open and the margin holds." : " — the eye has closed enough that noise crosses the threshold.");
+    const W = 720, H = 270, x0 = 56, x1 = 700, yMid = 135, yAmp = 95;
+    const X = t => x0 + t * (x1 - x0), Y = y => yMid - y * yAmp;
+    const traces = bnEyeTraces(eye.jitter, eye.bw, eye.eq);
+    let paths = "";
+    traces.forEach(tr => {
+      paths += '<path class="bn-eye" d="M' + tr.map(p => X(p[0]).toFixed(1) + " " + Y(Math.max(-1.15, Math.min(1.15, p[1]))).toFixed(1)).join(" L") + '"/>';
+    });
+    eyeSec.querySelector("#bnE-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Eye diagram: sixty overlaid bit periods; the open space in the middle is the sampling margin, dashed line is the centre sample instant">' +
+      '<line x1="' + x0 + '" y1="' + Y(0) + '" x2="' + x1 + '" y2="' + Y(0) + '" class="bn-axis" stroke-dasharray="3 5"/>' +
+      paths +
+      '<line x1="' + X(0.5) + '" y1="18" x2="' + X(0.5) + '" y2="' + (H - 34) + '" class="bn-sample"/>' +
+      '<text x="' + (X(0.5) + 8) + '" y="30" font-size="13" fill="var(--ink)">sample instant</text>' +
+      '<text x="4" y="' + (Y(1) + 4) + '" font-size="13" fill="var(--ink)">+1</text>' +
+      '<text x="4" y="' + (Y(-1) + 4) + '" font-size="13" fill="var(--ink)">−1</text>' +
+      '<text x="' + x0 + '" y="' + (H - 12) + '" font-size="13" fill="var(--ink)">0 UI</text>' +
+      '<text x="' + (x1 - 44) + '" y="' + (H - 12) + '" font-size="13" fill="var(--ink)">1 UI</text></svg>';
+    eyeSec.querySelector("#bnE-table").innerHTML =
+      "<tr><th>Jitter</th><th>Bandwidth</th><th>Equalisation</th><th>Eye height</th><th>Eye width</th><th>Errors / 2000</th></tr>" +
+      "<tr><td>" + m.jitter.toFixed(2) + " UI</td><td>" + m.bw + "</td><td>" + (m.eq ? "on" : "off") +
+      "</td><td><b>" + m.height.toFixed(2) + "</b></td><td><b>" + m.width.toFixed(2) + " UI</b></td><td><b>" +
+      m.errors + "</b></td></tr>";
+    eyeSec.querySelector("#bnE-verify").innerHTML =
+      "Load-time check: clean channel eye height <b>" + BN_EYE_V.cleanH + "</b> with <b>0</b> errors; worst case here makes <b>" +
+      BN_EYE_V.badErr + "</b>; equalisation on a low-bandwidth channel lifts eye height <b>" + BN_EYE_V.uneqH +
+      " → " + BN_EYE_V.eqH + "</b>.";
+    const dis = !eye.answered;
+    eyeSec.querySelectorAll("#bnE-jitSeg button, #bnE-bwSeg button, #bnE-noiseSeg button, #bnE-eqSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBN(eyeSec.querySelector("#bnE-jitSeg"),
+    [{ v: 0, label: "0 UI" }, { v: 0.05, label: "0.05 UI" }, { v: 0.1, label: "0.10 UI" }, { v: 0.2, label: "0.20 UI" }], 0.1,
+    v => { eye.jitter = Number(v); eyeRender(); });
+  segBN(eyeSec.querySelector("#bnE-bwSeg"),
+    [{ v: "low", label: "Low" }, { v: "med", label: "Medium" }, { v: "high", label: "High" }], "med",
+    v => { eye.bw = v; eyeRender(); });
+  segBN(eyeSec.querySelector("#bnE-noiseSeg"),
+    [{ v: 0.02, label: "Low" }, { v: 0.06, label: "Medium" }, { v: 0.12, label: "High" }], 0.06,
+    v => { eye.noise = Number(v); eyeRender(); });
+  segBN(eyeSec.querySelector("#bnE-eqSeg"),
+    [{ v: "off", label: "Off" }, { v: "on", label: "On" }], "off",
+    v => { eye.eq = v === "on"; eyeRender(); });
+  askQuizBN(eyeSec, "bnE", [
+    { q: "Predict first: jitter grows but noise stays low. The eye closes mainly…",
+      opts: ["From top and bottom — height is lost first",
+             "From the sides — width is lost; the sample instant may land on a transition",
+             "Uniformly in all directions"],
+      a: 1, why: "Jitter moves transitions in time, so the crossing region smears horizontally and eye width shrinks. Height is the noise margin. A receiver can have generous voltage margin and still fail if its clock cannot be placed inside the remaining width — timing margin and voltage margin are separate budgets." },
+    { q: "Predict first: the channel bandwidth is too low and edges are rounded. Equalisation reopens the eye by…",
+      opts: ["Amplifying everything equally",
+             "Boosting the high frequencies the channel attenuated, sharpening edges back toward their original shape",
+             "Slowing the bit rate automatically"],
+      a: 1, why: "A low-pass channel is a frequency-dependent loss. An equaliser applies roughly the inverse response, so the cascade is flatter and transitions steepen. The cost is amplified high-frequency noise and crosstalk, which is why decision-feedback equalisation, cancelling interference from decided bits, is preferred where it can be used." },
+    { q: "Predict first: the eye looks open on the oscilloscope, yet the link still makes rare errors. Best explanation?",
+      opts: ["The oscilloscope is lying",
+             "Random jitter has gaussian tails: the eye at error ratio 10^-12 is far smaller than the eye a scope shows from thousands of bits",
+             "Errors only come from software"],
+      a: 1, why: "A scope overlay shows maybe 10^4 to 10^6 unit intervals. Random jitter is unbounded, so at 10^-12 the effective eye is much narrower than the visible one. That is why link standards specify total jitter extrapolated to a target error ratio, and why a pretty eye is necessary but not sufficient." }
+  ], eye, eyeRender);
+  eyeRender();
+
+  /* ---- menu registration + counts ---- */
+  addMenuItemBN("Boards, Modulation & Projects", "totp-lab", {
+    key: "ofdm-lab", label: "OFDM — many narrow channels, one guard interval",
+    hint: "Split data across subcarriers, watch a multipath echo null some of them, and shorten the cyclic prefix below the echo delay until interference returns",
+    search: "ofdm subcarrier cyclic prefix cp multipath echo null isi inter symbol interference wifi 5g fft orthogonal bit loading modulation simulator lab",
+    level: "advanced", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBN("ofdmCard"); }
+  });
+  addMenuItemBN("Boards, Modulation & Projects", "ofdm-lab", {
+    key: "eye-diagram-lab", label: "Eye diagram — a digital signal is an analogue waveform",
+    hint: "Overlay bit periods into an eye, add jitter and noise until it closes and sampling errors start, then reopen it with bandwidth or equalisation",
+    search: "eye diagram jitter signal integrity oscilloscope bandwidth equalisation eq sampling margin ber unit interval nrz simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBN("eyeDiagramCard"); }
+  });
+  addMenuItemBN("Computer Architecture", "systolic-array", {
+    key: "dvfs-lab", label: "DVFS — voltage is the expensive knob",
+    hint: "Run a fixed workload at each voltage/frequency point with P = alpha C V^2 f and compare race-to-idle against slow-and-steady on total energy",
+    search: "dvfs dynamic voltage frequency scaling power energy per task race to idle leakage alpha c v squared f governor thermal simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBN("dvfsCard"); }
+  });
+  (function rebuildCountsBN() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBN = { total, counts };
+  })();
+  try {
+    window.__ofdmCheck = BN_OFDM_V;
+    window.__dvfsCheck = BN_DVFS_V;
+    window.__eyeCheck = BN_EYE_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBNSelfTest = {
+    ofdm: BN_OFDM_V, dvfs: BN_DVFS_V, eye: BN_EYE_V,
+    counts: window.__countsBN,
+    pass: BN_OFDM_V.pass && BN_DVFS_V.pass && BN_EYE_V.pass &&
+      !!$BN("ofdmCard") && !!$BN("dvfsCard") && !!$BN("eyeDiagramCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="ofdm-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="dvfs-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="eye-diagram-lab"]')
   };
 
 })();
