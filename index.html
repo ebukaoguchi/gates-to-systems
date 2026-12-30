@@ -11,19 +11,19 @@
 <link rel="icon" type="image/svg+xml" href="icon.svg" />
 <title>From Gates to Systems — Interactive Digital Logic & Computer Systems</title>
 <meta name="author" content="Ebuka Philip Oguchi">
-<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
+<meta name="description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
 <link rel="canonical" href="https://fromgatestosystems.com/" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="From Gates to Systems" />
 <meta property="og:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
+<meta property="og:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
 <meta property="og:url" content="https://fromgatestosystems.com/" />
 <meta property="og:image" content="https://fromgatestosystems.com/icon-512.png" />
 <meta property="og:image:width" content="512" />
 <meta property="og:image:height" content="512" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="From Gates to Systems — Interactive Digital Logic & Computer Systems" />
-<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 318 activities." />
+<meta name="twitter:description" content="From Gates to Systems is an interactive site for digital logic and computer systems: gates and adders on a virtual breadboard through architecture and operating-systems simulators. 321 activities." />
 <meta name="twitter:image" content="https://fromgatestosystems.com/icon-512.png" />
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -46997,6 +46997,729 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
       !!document.querySelector('#menuList .menu-item[data-key="hyperloglog-lab"]') &&
       !!document.querySelector('#menuList .menu-item[data-key="quadtree-lab"]') &&
       !!document.querySelector('#menuList .menu-item[data-key="ldpc-bp-lab"]')
+  };
+
+})();
+</script>
+<style>
+/* ===== Round BM — LoRa chirp, TOTP, two-phase commit ===== */
+.bm-plot{max-width:760px;margin:10px 0}
+.bm-plot svg{width:100%;height:auto;display:block;background:var(--panel2);border:1.4px solid var(--line2);border-radius:8px}
+.bm-axis{stroke:var(--line2);stroke-width:1}
+.bm-chirp{fill:none;stroke:var(--teal);stroke-width:3;stroke-linecap:round}
+.bm-ghost{fill:none;stroke:var(--muted);stroke-width:1.6;stroke-dasharray:6 5;opacity:.65}
+.bm-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:38px;font-weight:700;letter-spacing:8px;line-height:1.15;color:var(--ink)}
+.bm-mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+.bm-secret{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;padding:7px 9px;border:1.4px solid var(--line2);border-radius:7px;background:var(--panel);color:var(--ink);min-width:min(320px,80vw)}
+.bm-nodes{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.bm-node{border:1.6px solid var(--line2);border-radius:9px;padding:9px 12px;background:var(--panel);font-size:14px;min-width:150px}
+.bm-node b{display:block;font-size:14px}
+.bm-node .bm-st{font-size:13px;color:var(--muted)}
+.bm-node-ok{border-color:var(--green);background:var(--green-soft,var(--panel2))}
+.bm-node-bad{border-color:var(--red);background:var(--red-soft,var(--panel2))}
+.bm-node-wait{border-color:var(--amber);background:var(--amber-soft)}
+.bm-log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;line-height:1.55;background:var(--panel2);border:1.4px solid var(--line2);border-radius:8px;padding:10px 14px;margin:10px 0;max-height:300px;overflow-y:auto}
+.bm-log div{margin:2px 0}
+</style>
+<script>
+/* ================================================================
+   ROUND BM — three new labs (staged 2026-12-29, NOT published):
+   1) lora-chirp-lab — LoRa chirp spread spectrum: spreading
+      factor SF7-SF12, bandwidth, symbol time Tsym = 2^SF / BW,
+      bit rate, SNR floor and sensitivity tradeoff, chirp
+      frequency-sweep plot with cyclic start offset
+      (Boards, Modulation & Projects, after fsk-lab).
+   2) totp-lab — RFC 4226 HOTP / RFC 6238 TOTP: synchronous
+      pure-JS SHA-1 + HMAC-SHA-1, counter = floor(time/30),
+      dynamic truncation, 6/8-digit codes, +/-1 window
+      acceptance under client clock skew (after LoRa).
+   3) two-phase-commit-lab — coordinator + 3 participants,
+      prepare/vote/decision, No-vote abort, coordinator crash
+      after logging the decision (blocking), participant crash
+      after voting; atomicity checked over all vote/failure
+      combinations (Operating Systems, after cow-fork).
+   Cards sit after ldpcCard in the circuits view, as staged.
+   Everything loads paused; controls locked until prediction.
+   ================================================================ */
+(function roundBM() {
+  const $BM = id => document.getElementById(id);
+  function jumpBM(id) { const el = id && $BM(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function sayBM(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBM(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBM(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.bmval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBM(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBM(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBM(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function addMenuItemBM(groupName, afterKey, spec) {
+    const list = $BM("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BM("menuPanel"); if (p) p.hidden = true; const mb = $BM("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+
+  /*BM-PURE-START*/
+  /* ============ 1) LoRa model ============
+     A LoRa symbol is one up-chirp sweeping the whole bandwidth
+     BW. Spreading factor SF means 2^SF chips per symbol, so
+     Tsym = 2^SF / BW seconds and the symbol carries SF raw
+     bits before coding. With code rate 4/(4+CR):
+       Rb = SF * (BW / 2^SF) * 4/(4+CR).
+     Each step up in SF doubles Tsym (halving the rate) and
+     buys about 2.5 dB of SNR floor. Sensitivity estimate:
+     -174 dBm/Hz thermal + 10log10(BW) + 6 dB noise figure
+     + SNRmin(SF) (typical Semtech floors). */
+  const BM_SNR_MIN = { 7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20 };
+  function bmLora(sf, bwKhz, cr) {
+    const chips = Math.pow(2, sf);
+    const bwHz = bwKhz * 1000;
+    const tsymMs = chips / bwKhz; /* 2^SF / BW(Hz), in ms */
+    const bitRate = sf * (bwHz / chips) * (4 / (4 + cr));
+    const snrMin = BM_SNR_MIN[sf];
+    const sensitivity = -174 + 10 * Math.log10(bwHz) + 6 + snrMin;
+    return { sf, bwKhz, cr, chips, tsymMs, bitRate, snrMin, sensitivity,
+      gainDb: 10 * Math.log10(chips), burst100Ms: 100 * tsymMs };
+  }
+  function bmLoraVerify() {
+    const near = (a, b) => Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b));
+    const a = bmLora(7, 125, 1);   /* Tsym 1.024 ms, Rb 5468.75 */
+    const b = bmLora(12, 125, 1);  /* Tsym 32.768 ms, Rb 292.96875 */
+    const c = bmLora(9, 250, 1);   /* Tsym 2.048 ms, Rb 3515.625 */
+    const d = bmLora(7, 500, 4);   /* Tsym 0.256 ms, Rb 7*500000/128*0.5 */
+    let mono = true, prev = null;
+    for (let sf = 7; sf <= 12; sf++) {
+      const m = bmLora(sf, 125, 1);
+      if (prev && !(m.tsymMs === 2 * prev.tsymMs && m.bitRate < prev.bitRate &&
+                    m.sensitivity < prev.sensitivity)) mono = false;
+      prev = m;
+    }
+    return { sf7TsymMs: a.tsymMs, sf7Rate: a.bitRate, sf12TsymMs: b.tsymMs,
+      sf12Rate: b.bitRate, sf9TsymMs: c.tsymMs, sf9Rate: c.bitRate,
+      sf7Sens: a.sensitivity, sf12Sens: b.sensitivity, mono,
+      pass: near(a.tsymMs, 1.024) && near(a.bitRate, 5468.75) &&
+        near(b.tsymMs, 32.768) && near(b.bitRate, 292.96875) &&
+        near(c.tsymMs, 2.048) && near(c.bitRate, 3515.625) &&
+        near(d.tsymMs, 0.256) && near(d.bitRate, 13671.875) &&
+        near(b.sensitivity - a.sensitivity, -12.5) && mono };
+  }
+
+  /* ============ 2) SHA-1 / HMAC / HOTP / TOTP model ============
+     Synchronous pure-JS SHA-1 so the lab (and its self-test)
+     needs no async WebCrypto. HOTP (RFC 4226):
+       HS = HMAC-SHA-1(secret, counter as 8-byte big-endian)
+       offset = low nibble of HS[19]; take 4 bytes at offset,
+       mask the top bit, reduce mod 10^digits.
+     TOTP (RFC 6238) sets counter = floor(unixTime / 30). */
+  function bmSha1(bytes) {
+    const ml = bytes.length;
+    const msg = bytes.slice();
+    msg.push(0x80);
+    while (msg.length % 64 !== 56) msg.push(0);
+    const bitHi = Math.floor(ml * 8 / 4294967296), bitLo = (ml * 8) >>> 0;
+    [bitHi, bitLo].forEach(v => {
+      msg.push((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255);
+    });
+    let h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+    const w = new Array(80);
+    for (let chunk = 0; chunk < msg.length; chunk += 64) {
+      for (let i = 0; i < 16; i++) {
+        const j = chunk + i * 4;
+        w[i] = ((msg[j] << 24) | (msg[j + 1] << 16) | (msg[j + 2] << 8) | msg[j + 3]) >>> 0;
+      }
+      for (let i = 16; i < 80; i++) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+      let a = h0, b = h1, c = h2, d = h3, e = h4;
+      for (let i = 0; i < 80; i++) {
+        let f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        const tmp = (rotl(a, 5) + (f >>> 0) + e + k + w[i]) >>> 0;
+        e = d; d = c; c = rotl(b, 30); b = a; a = tmp;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0;
+      h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+    }
+    const out = [];
+    [h0, h1, h2, h3, h4].forEach(h => {
+      out.push((h >>> 24) & 255, (h >>> 16) & 255, (h >>> 8) & 255, h & 255);
+    });
+    return out;
+  }
+  function bmHmacSha1(key, msg) {
+    let k = key.slice();
+    if (k.length > 64) k = bmSha1(k);
+    while (k.length < 64) k.push(0);
+    const inner = k.map(x => x ^ 0x36).concat(msg);
+    const outer = k.map(x => x ^ 0x5c).concat(bmSha1(inner));
+    return bmSha1(outer);
+  }
+  function bmAscii(s) { const a = []; for (let i = 0; i < s.length; i++) a.push(s.charCodeAt(i) & 255); return a; }
+  function bmHex(bytes) { return bytes.map(x => ("0" + x.toString(16)).slice(-2)).join(""); }
+  function bmHotpDetail(secretBytes, counter, digits) {
+    digits = digits || 6;
+    const hi = Math.floor(counter / 4294967296), lo = counter >>> 0;
+    const msg = [(hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255,
+                 (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255];
+    const hs = bmHmacSha1(secretBytes, msg);
+    const offset = hs[19] & 15;
+    const binary = ((hs[offset] & 127) << 24) | (hs[offset + 1] << 16) |
+                   (hs[offset + 2] << 8) | hs[offset + 3];
+    const code = String(binary % Math.pow(10, digits)).padStart(digits, "0");
+    return { counter, hsHex: bmHex(hs), offset, binary, code };
+  }
+  function bmTotpDetail(secretBytes, unixSec, step, digits) {
+    const counter = Math.floor(unixSec / (step || 30));
+    const d = bmHotpDetail(secretBytes, counter, digits);
+    d.unixSec = unixSec; d.step = step || 30;
+    return d;
+  }
+  function bmTotpVerify() {
+    const secret = bmAscii("12345678901234567890");
+    const rfc4226 = ["755224", "287082", "359152", "969429", "338314",
+                     "254676", "287922", "162583", "399871", "520489"];
+    const got = rfc4226.map((_, i) => bmHotpDetail(secret, i, 6).code);
+    const hotpOk = got.join(",") === rfc4226.join(",");
+    const sha1Abc = bmHex(bmSha1(bmAscii("abc")));
+    const totp59 = bmTotpDetail(secret, 59, 30, 8).code;          /* RFC 6238: 94287082 */
+    const totp1111111109 = bmTotpDetail(secret, 1111111109, 30, 8).code; /* 07081804 */
+    return { hotpOk, got, sha1Abc, totp59, totp1111111109,
+      pass: hotpOk &&
+        sha1Abc === "a9993e364706816aba3e25717850c26c9cd0d89d" &&
+        totp59 === "94287082" && totp1111111109 === "07081804" };
+  }
+
+  /* ============ 3) Two-phase commit model ============
+     Coordinator + 3 participants. Phase 1: PREPARE; a Yes vote
+     means "prepared": undo/redo logged, locks held, able to
+     commit or abort on command. A No voter aborts at once.
+     Phase 2: the coordinator logs one decision (COMMIT iff
+     every vote was Yes, else ABORT) and broadcasts it.
+     Failures: coordinator crashes after logging the decision
+     but before sending it (prepared participants block,
+     in-doubt, until recovery re-sends the logged decision);
+     P2 crashes after voting (decision reaches it on recovery).
+     Every step snapshots machine-readable states so the
+     self-test can check atomicity, not just the log text. */
+  function bm2pc(votes, failure) {
+    const steps = [];
+    let coord = "idle";
+    const parts = ["idle", "idle", "idle"];
+    const snap = log => steps.push({ log, coord, parts: parts.slice() });
+    const decision = votes.every(v => v) ? "commit" : "abort";
+    const finalState = decision === "commit" ? "committed" : "aborted";
+    coord = "preparing";
+    snap("Coordinator: begin transaction T; write intent to log.");
+    snap("Coordinator → P1, P2, P3: PREPARE (can you commit T?)");
+    votes.forEach((yes, i) => {
+      if (yes) {
+        parts[i] = "prepared";
+        snap("P" + (i + 1) + " → Coordinator: YES — prepared, undo/redo logged, locks held.");
+      } else {
+        parts[i] = "aborted";
+        snap("P" + (i + 1) + " → Coordinator: NO — cannot commit; aborts locally at once (a No voter needs no permission).");
+      }
+    });
+    if (failure === "participant") {
+      if (parts[1] === "prepared") {
+        parts[1] = "crashed-prepared";
+        snap("✗ P2 crashes after voting YES. It is prepared on disk but unreachable; the coordinator already holds its vote.");
+      } else {
+        snap("✗ P2 crashes — but it had already aborted, so nothing is in doubt at P2.");
+      }
+    }
+    coord = "decided-" + decision;
+    snap("Coordinator: decision is " + decision.toUpperCase() +
+      (decision === "commit" ? " (all votes Yes)" : " (at least one No)") +
+      "; write decision to log before telling anyone.");
+    if (failure === "coordinator") {
+      coord = "crashed";
+      parts.forEach((p, i) => { if (p === "prepared") parts[i] = "blocked"; });
+      snap("✗ Coordinator crashes after logging " + decision.toUpperCase() +
+        " but before sending it. Prepared participants are BLOCKED: they cannot commit (another may have voted No) and cannot abort (the decision may be commit). Locks stay held — this blocking is 2PC's known weakness.");
+      coord = "recovered";
+      snap("Coordinator recovers, reads its log, finds " + decision.toUpperCase() + ", and re-sends the decision.");
+    }
+    coord = "sending-" + decision;
+    snap("Coordinator → all reachable participants: " + decision.toUpperCase() + ".");
+    parts.forEach((p, i) => {
+      if (p === "prepared" || p === "blocked") {
+        parts[i] = finalState;
+        snap("P" + (i + 1) + ": " + finalState + ", releases locks, ACKs.");
+      }
+    });
+    if (parts[1] === "crashed-prepared") {
+      parts[1] = finalState;
+      snap("P2 recovers, finds itself prepared, asks the coordinator, learns " +
+        decision.toUpperCase() + ", and " + finalState + " — same outcome as everyone else.");
+    }
+    coord = "done-" + decision;
+    snap("Coordinator: all ACKs in; transaction T is " + finalState + " everywhere. Atomicity holds: one outcome, no participant left behind.");
+    return { votes: votes.slice(), failure, decision, steps,
+      finalParts: parts.slice(), outcome: finalState };
+  }
+  function bm2pcVerify() {
+    let combos = 0, atomic = 0, anyNoNeverCommits = true, blockedSeen = false;
+    ["none", "coordinator", "participant"].forEach(failure => {
+      for (let mask = 0; mask < 8; mask++) {
+        const votes = [!!(mask & 1), !!(mask & 2), !!(mask & 4)];
+        const r = bm2pc(votes, failure);
+        combos++;
+        const want = votes.every(v => v) ? "committed" : "aborted";
+        if (r.finalParts.every(p => p === want) && r.outcome === want) atomic++;
+        if (!votes.every(v => v) &&
+            r.steps.some(s => s.parts.indexOf("committed") >= 0)) anyNoNeverCommits = false;
+        if (failure === "coordinator" && votes.some(v => v) &&
+            r.steps.some(s => s.parts.indexOf("blocked") >= 0 &&
+                              s.parts.indexOf("committed") < 0)) blockedSeen = true;
+      }
+    });
+    return { combos, atomic, anyNoNeverCommits, blockedSeen,
+      pass: combos === 24 && atomic === 24 && anyNoNeverCommits && blockedSeen };
+  }
+  /*BM-PURE-END*/
+
+  const BM_LORA_V = bmLoraVerify();
+  const BM_TOTP_V = bmTotpVerify();
+  const BM_2PC_V = bm2pcVerify();
+
+  /* ============ 1) LoRa UI ============ */
+  const lora = { answered: false, sf: 9, bwKhz: 125, cr: 1, offsetFrac: 0.25 };
+  const loraSec = document.createElement("section");
+  loraSec.className = "card stage-card"; loraSec.id = "loraChirpCard"; loraSec.style.marginTop = "16px";
+  loraSec.innerHTML =
+    '<span class="stage-tag">Boards, Modulation &amp; Projects · LoRa chirp spread spectrum</span>' +
+    "<h2>LoRa chirps — trade time on air for sensitivity</h2>" +
+    '<p class="what">A LoRa symbol is not a tone or a pulse: it is one <b>up-chirp</b>, a sine whose frequency sweeps the whole channel bandwidth from −BW/2 to +BW/2. The symbol value is encoded as the <b>cyclic starting offset</b> of that sweep — start part-way up, wrap to the bottom, and finish where you began, as the plot shows. The <b>spreading factor</b> SF sets how many chips the sweep is divided into: 2^SF chips, hence symbol time <b>Tsym = 2^SF / BW</b> and SF raw bits per symbol. The receiver multiplies by a down-chirp (dechirping), collapsing the right symbol into one sharp tone it can find even <b>below the noise floor</b>. Each step up in SF doubles the time on air and roughly halves the bit rate, but buys about 2.5 dB more sensitivity. That trade — kilometres of range at hundreds of bits per second — is the whole LoRa bargain. Move SF and watch rate and sensitivity pull in opposite directions.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Spreading factor:</span><span class="seg" role="group" aria-label="Spreading factor SF7 to SF12" id="bmL-sfSeg"></span>' +
+    '<span style="font-size:13px">Bandwidth:</span><span class="seg" role="group" aria-label="Channel bandwidth" id="bmL-bwSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Coding rate:</span><span class="seg" role="group" aria-label="Forward error correction coding rate" id="bmL-crSeg"></span>' +
+    '<span style="font-size:13px">Symbol start offset:</span><span class="seg" role="group" aria-label="Chirp cyclic start offset" id="bmL-offSeg"></span></div>' +
+    '<div class="seq-state" id="bmL-state" aria-live="polite"></div>' +
+    '<div class="bm-plot" id="bmL-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bmL-table" aria-label="LoRa symbol time, bit rate, SNR floor and sensitivity for the chosen settings"></table></div>' +
+    '<div class="decimal-line" id="bmL-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bmL-q"></span><span id="bmL-opts"></span>' +
+    '<button type="button" class="btn" id="bmL-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bmL-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — dechirping, orthogonality and duty cycle</summary>' +
+    "<p>Dechirping works because multiplying the received up-chirp by a reference down-chirp turns the frequency ramp into a constant tone whose frequency is the symbol's start offset; an FFT then peaks at one of 2^SF bins. Noise, which does not dechirp into a tone, stays spread out — that is where the processing gain (about 10·log10(2^SF) dB, 36 dB at SF12) comes from, and why SF12 can be decoded near −20 dB SNR. Different SFs are quasi-orthogonal, so a gateway can hear SF7 and SF12 traffic on the same channel at once, which LoRaWAN exploits with adaptive data rate: nearby nodes use SF7 and finish quickly, distant nodes fall back to SF12. The cost is airtime, and airtime is regulated: in EU868 sub-bands a 1% duty-cycle limit means an SF12 node that sends a one-second frame must stay silent for about 99 seconds. Sensitivity here uses the standard estimate −174 dBm/Hz + 10·log10(BW) + 6 dB noise figure + SNR floor; real modules land within a dB or two of it.</p></details>";
+  const ldElBM = $BM("ldpcCard");
+  if (ldElBM && ldElBM.parentNode) ldElBM.parentNode.insertBefore(loraSec, ldElBM.nextSibling);
+  else { const cv = $BM("circuitsView"); if (cv) cv.appendChild(loraSec); }
+
+  function loraRender(note) {
+    const m = bmLora(lora.sf, lora.bwKhz, lora.cr);
+    const rateTxt = m.bitRate >= 1000 ? (m.bitRate / 1000).toFixed(2) + " kbit/s"
+                                      : m.bitRate.toFixed(0) + " bit/s";
+    loraSec.querySelector("#bmL-state").innerHTML = note ||
+      ("SF" + m.sf + ", BW " + m.bwKhz + " kHz, code rate 4/" + (4 + m.cr) + ": one symbol is <b>" +
+       m.chips.toLocaleString() + " chips</b> lasting <b>" + m.tsymMs.toFixed(3) + " ms</b>, carrying " +
+       m.sf + " raw bits. Net bit rate <b>" + rateTxt + "</b>; a 100-symbol burst occupies the channel for <b>" +
+       (m.burst100Ms >= 1000 ? (m.burst100Ms / 1000).toFixed(2) + " s" : m.burst100Ms.toFixed(0) + " ms") +
+       "</b>. In exchange the receiver can decode down to about <b>" + m.snrMin + " dB SNR</b> (sensitivity ≈ <b>" +
+       m.sensitivity.toFixed(1) + " dBm</b>). Raise SF: the chirp stretches, the rate falls, the floor drops.");
+    /* chirp plot: x = time in [0,Tsym], y = freq in [-BW/2,+BW/2] */
+    const W = 720, H = 240, x0 = 78, x1 = 700, yTop = 34, yBot = 196;
+    const X = t => x0 + t * (x1 - x0), Y = f => yBot - f * (yBot - yTop);
+    const f0 = lora.offsetFrac;
+    let path = "M" + X(0).toFixed(1) + " " + Y(f0).toFixed(1) +
+               " L" + X(1 - f0).toFixed(1) + " " + Y(1).toFixed(1);
+    if (f0 > 0) path += " M" + X(1 - f0).toFixed(1) + " " + Y(0).toFixed(1) +
+                        " L" + X(1).toFixed(1) + " " + Y(f0).toFixed(1);
+    const ghost = "M" + X(0) + " " + Y(0) + " L" + X(1) + " " + Y(1);
+    loraSec.querySelector("#bmL-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="LoRa up-chirp: frequency sweeping from minus half the bandwidth to plus half over one symbol, starting at the chosen cyclic offset and wrapping">' +
+      '<line x1="' + x0 + '" y1="' + yTop + '" x2="' + x0 + '" y2="' + yBot + '" class="bm-axis"/>' +
+      '<line x1="' + x0 + '" y1="' + yBot + '" x2="' + x1 + '" y2="' + yBot + '" class="bm-axis"/>' +
+      '<line x1="' + x0 + '" y1="' + Y(0.5) + '" x2="' + x1 + '" y2="' + Y(0.5) + '" class="bm-axis" stroke-dasharray="3 5"/>' +
+      '<path d="' + ghost + '" class="bm-ghost"/>' +
+      '<path d="' + path + '" class="bm-chirp"/>' +
+      '<text x="6" y="' + (yTop + 4) + '" font-size="13" fill="var(--ink)">+' + (m.bwKhz / 2) + ' kHz</text>' +
+      '<text x="6" y="' + (Y(0.5) + 4) + '" font-size="13" fill="var(--ink)">carrier</text>' +
+      '<text x="6" y="' + (yBot + 4) + '" font-size="13" fill="var(--ink)">−' + (m.bwKhz / 2) + ' kHz</text>' +
+      '<text x="' + x0 + '" y="' + (H - 18) + '" font-size="13" fill="var(--ink)">0</text>' +
+      '<text x="' + (x1 - 150) + '" y="' + (H - 18) + '" font-size="13" fill="var(--ink)">Tsym = ' + m.tsymMs.toFixed(3) + ' ms</text>' +
+      '<text x="' + x0 + '" y="20" font-size="13" fill="var(--ink)">Solid: this symbol (start offset ' +
+        Math.round(f0 * 100) + '% of the sweep = symbol value ≈ ' + Math.round(f0 * m.chips) +
+        ' of ' + m.chips.toLocaleString() + '). Dashed: offset 0.</text></svg>';
+    loraSec.querySelector("#bmL-table").innerHTML =
+      "<tr><th>SF</th><th>Chips/symbol</th><th>Tsym</th><th>Bit rate</th><th>SNR floor</th><th>Sensitivity ≈</th><th>100 symbols</th></tr>" +
+      "<tr><td><b>" + m.sf + "</b></td><td>" + m.chips.toLocaleString() + "</td><td><b>" + m.tsymMs.toFixed(3) +
+      " ms</b></td><td><b>" + rateTxt + "</b></td><td>" + m.snrMin + " dB</td><td>" + m.sensitivity.toFixed(1) +
+      " dBm</td><td>" + (m.burst100Ms >= 1000 ? (m.burst100Ms / 1000).toFixed(2) + " s" : m.burst100Ms.toFixed(0) + " ms") + "</td></tr>";
+    loraSec.querySelector("#bmL-verify").innerHTML =
+      "Load-time check: SF7/BW125 Tsym = <b>" + BM_LORA_V.sf7TsymMs + " ms</b> at <b>" + BM_LORA_V.sf7Rate +
+      " bit/s</b>; SF12/BW125 Tsym = <b>" + BM_LORA_V.sf12TsymMs + " ms</b> at <b>" + BM_LORA_V.sf12Rate +
+      " bit/s</b> with sensitivity <b>" + Math.abs(BM_LORA_V.sf12Sens - BM_LORA_V.sf7Sens).toFixed(1) +
+      " dB</b> better — the tradeoff, in exact numbers.";
+    const dis = !lora.answered;
+    loraSec.querySelectorAll("#bmL-sfSeg button, #bmL-bwSeg button, #bmL-crSeg button, #bmL-offSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBM(loraSec.querySelector("#bmL-sfSeg"),
+    [7, 8, 9, 10, 11, 12].map(sf => ({ v: sf, label: "SF" + sf })), 9,
+    v => { lora.sf = Number(v); loraRender(); });
+  segBM(loraSec.querySelector("#bmL-bwSeg"),
+    [{ v: 125, label: "125 kHz" }, { v: 250, label: "250 kHz" }, { v: 500, label: "500 kHz" }], 125,
+    v => { lora.bwKhz = Number(v); loraRender(); });
+  segBM(loraSec.querySelector("#bmL-crSeg"),
+    [{ v: 1, label: "4/5" }, { v: 2, label: "4/6" }, { v: 3, label: "4/7" }, { v: 4, label: "4/8" }], 1,
+    v => { lora.cr = Number(v); loraRender(); });
+  segBM(loraSec.querySelector("#bmL-offSeg"),
+    [{ v: 0, label: "0%" }, { v: 0.25, label: "25%" }, { v: 0.5, label: "50%" }, { v: 0.75, label: "75%" }], 0.25,
+    v => { lora.offsetFrac = Number(v); loraRender(); });
+  askQuizBM(loraSec, "bmL", [
+    { q: "Predict first: you raise SF from 9 to 10 at the same bandwidth. Symbol time and bit rate…",
+      opts: ["Tsym doubles, bit rate roughly halves, sensitivity improves by about 2.5 dB",
+             "Tsym halves and the rate doubles",
+             "Nothing changes — SF only renames the mode"],
+      a: 0, why: "Tsym = 2^SF/BW, so one more SF step doubles the chirp duration. The symbol carries one extra raw bit but takes twice as long, so the rate falls by nearly half, and the longer integration lets the receiver work about 2.5 dB deeper below the noise." },
+    { q: "Predict first: two nodes send different symbol values at the same SF. What actually differs on air?",
+      opts: ["The chirp slope", "The cyclic starting offset of the sweep — same slope, different wrap point",
+             "The carrier frequency"],
+      a: 1, why: "Every symbol is the same up-chirp; the value is where in the sweep it starts. After dechirping, that offset becomes the frequency of a single tone, and the FFT bin it lands in is the decoded value." },
+    { q: "Predict first: a node at the edge of coverage keeps failing at SF7/BW125. The standard fix, and its cost?",
+      opts: ["Raise transmit power only — free",
+             "Move to a higher SF: better sensitivity, paid for in airtime and duty-cycle budget",
+             "Widen the bandwidth — sensitivity improves with BW"],
+      a: 1, why: "Higher SF lowers the SNR floor (SF12 works near −20 dB SNR, about 12.5 dB better sensitivity than SF7 at BW125) but each frame stays on air far longer. Widening BW does the opposite: faster, but it admits more noise and hurts sensitivity." }
+  ], lora, loraRender);
+  loraRender();
+
+  /* ============ 2) TOTP UI ============ */
+  const totp = { answered: false, digits: 6, skew: 0, serverNow: Math.floor(Date.now() / 1000) };
+  const totpSec = document.createElement("section");
+  totpSec.className = "card stage-card"; totpSec.id = "totpCard"; totpSec.style.marginTop = "16px";
+  totpSec.innerHTML =
+    '<span class="stage-tag">Boards, Modulation &amp; Projects · two-factor authentication</span>' +
+    "<h2>TOTP — the six digits both sides compute and never send</h2>" +
+    '<p class="what">An authenticator app and the server share one <b>secret</b> and never transmit it. Both compute the same code from the secret and the current <b>30-second time step</b>: counter = floor(unix time / 30), then <b>HOTP</b> (RFC 4226) hashes the counter with <b>HMAC-SHA-1</b> keyed by the secret, uses the low nibble of the last hash byte as an offset into the hash (<b>dynamic truncation</b>), takes four bytes there, and reduces them modulo 10^6. That is RFC 6238 TOTP. Because clocks drift and typing takes time, servers usually accept the codes for the <b>previous, current and next</b> counters (±1 window) — skew the client clock below and find where acceptance breaks. The SHA-1 here is a synchronous pure-JS implementation in this page, checked against the RFC test vectors at load; the demo secret is the RFC one, printed in the open, so never use it for a real account.</p>' +
+    '<div class="lab-row"><label style="font-size:13px">Demo secret (ASCII bytes): <input type="text" class="bm-secret" id="bmT-secret" value="12345678901234567890" aria-label="Demo shared secret as ASCII text" autocomplete="off" spellcheck="false"></label>' +
+    '<span style="font-size:13px">Digits:</span><span class="seg" role="group" aria-label="Code length" id="bmT-digSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Client clock skew:</span><span class="seg" role="group" aria-label="Simulated client clock skew in seconds" id="bmT-skewSeg"></span>' +
+    '<button type="button" class="btn" id="bmT-refresh">Refresh server time (now)</button></div>' +
+    '<div class="seq-state" id="bmT-state" aria-live="polite"></div>' +
+    '<div class="bm-code" id="bmT-code" aria-label="Code the client authenticator shows"></div>' +
+    '<div class="bm-mono" id="bmT-detail"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="bmT-table" aria-label="Server acceptance window: previous, current and next counter codes"></table></div>' +
+    '<div class="lab-row"><label style="font-size:13px">Type a code to verify: <input type="text" class="bm-secret" id="bmT-entry" inputmode="numeric" aria-label="Code to verify against the server window" autocomplete="off" style="min-width:140px"></label>' +
+    '<button type="button" class="btn primary" id="bmT-verifyBtn">Verify against ±1 window</button>' +
+    '<span id="bmT-verdict" aria-live="polite" style="font-size:14px"></span></div>' +
+    '<div class="decimal-line" id="bmT-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bmT-q"></span><span id="bmT-opts"></span>' +
+    '<button type="button" class="btn" id="bmT-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bmT-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — provisioning, replay and why SHA-1 survives here</summary>' +
+    "<p>Provisioning usually shows the secret as a base32 string in a QR code (an otpauth:// URI); base32 is only an encoding of the same secret bytes this lab takes as ASCII. A code is a bearer token for its window: anyone who sees it can replay it until the window passes, so servers should record used counters and refuse repeats, rate-limit guesses (six digits is only a million possibilities), and still require the password first — TOTP is a second factor, not a replacement. HMAC-SHA-1 remains standard here despite SHA-1 collision attacks, because HMAC security does not rest on collision resistance the way signatures do; RFC 6238 also defines SHA-256/512 variants, but authenticator apps overwhelmingly implement SHA-1, 30-second steps and six digits. The ±1 window trades a little security for clock tolerance: it triples the codes valid at any instant, which is why wider windows are a smell.</p></details>";
+  loraSec.parentNode.insertBefore(totpSec, loraSec.nextSibling);
+
+  function totpSecretBytes() {
+    const raw = totpSec.querySelector("#bmT-secret").value;
+    return bmAscii(raw.length ? raw : "12345678901234567890");
+  }
+  function totpRender(note) {
+    const secret = totpSecretBytes();
+    const serverCounter = Math.floor(totp.serverNow / 30);
+    const clientTime = totp.serverNow + totp.skew;
+    const client = bmTotpDetail(secret, clientTime, 30, totp.digits);
+    const windowCodes = [-1, 0, 1].map(d => bmHotpDetail(secret, serverCounter + d, totp.digits));
+    const accepted = Math.abs(client.counter - serverCounter) <= 1;
+    const secsLeft = 30 - (totp.serverNow % 30);
+    totpSec.querySelector("#bmT-state").innerHTML = note ||
+      ("Server time <b>" + new Date(totp.serverNow * 1000).toLocaleTimeString() +
+       "</b> (counter " + serverCounter.toLocaleString() + ", " + secsLeft +
+       " s left in this window). Client clock is " +
+       (totp.skew === 0 ? "in sync" : (totp.skew > 0 ? totp.skew + " s fast" : (-totp.skew) + " s slow")) +
+       ", so it uses counter " + client.counter.toLocaleString() + ". Its code is " +
+       (accepted ? "<b>accepted</b> — inside the server's ±1 window."
+                 : "<b>rejected</b> — outside the ±1 window. Real users see this as “code expired” until the clock is fixed."));
+    totpSec.querySelector("#bmT-code").textContent = client.code;
+    totpSec.querySelector("#bmT-detail").innerHTML =
+      "HMAC-SHA-1(secret, counter " + client.counter.toLocaleString() + " as 8-byte big-endian) = " +
+      client.hsHex + "<br>offset = low nibble of last byte = " + client.offset +
+      " → 4 bytes there, top bit masked = " + client.binary.toLocaleString() +
+      " → mod 10^" + totp.digits + " = <b>" + client.code + "</b>";
+    totpSec.querySelector("#bmT-table").innerHTML =
+      "<tr><th>Server window</th><th>Counter</th><th>Code</th><th>Client code here?</th></tr>" +
+      windowCodes.map((w, i) =>
+        "<tr><td>" + ["previous (−1)", "current (0)", "next (+1)"][i] + "</td><td>" +
+        w.counter.toLocaleString() + "</td><td><b>" + w.code + "</b></td><td>" +
+        (w.counter === client.counter ? "← client is here" : "—") + "</td></tr>").join("");
+    totpSec.querySelector("#bmT-verify").innerHTML =
+      "Load-time check: RFC 4226 counters 0–9 with the demo secret gave <b>" +
+      BM_TOTP_V.got.join(", ") + "</b> (matches the RFC); RFC 6238 at t=59 s gave <b>" +
+      BM_TOTP_V.totp59 + "</b> (8 digits).";
+    const dis = !totp.answered;
+    totpSec.querySelectorAll("#bmT-digSeg button, #bmT-skewSeg button").forEach(b => { b.disabled = dis; });
+    ["bmT-secret", "bmT-refresh", "bmT-entry", "bmT-verifyBtn"].forEach(id => {
+      totpSec.querySelector("#" + id).disabled = dis;
+    });
+  }
+  segBM(totpSec.querySelector("#bmT-digSeg"),
+    [{ v: 6, label: "6 digits" }, { v: 8, label: "8 digits" }], 6,
+    v => { totp.digits = Number(v); totpRender(); });
+  segBM(totpSec.querySelector("#bmT-skewSeg"),
+    [{ v: -60, label: "−60 s" }, { v: -30, label: "−30 s" }, { v: 0, label: "in sync" },
+     { v: 30, label: "+30 s" }, { v: 60, label: "+60 s" }], 0,
+    v => { totp.skew = Number(v); totpRender(); });
+  totpSec.querySelector("#bmT-refresh").addEventListener("click", () => {
+    totp.serverNow = Math.floor(Date.now() / 1000); totpRender();
+  });
+  totpSec.querySelector("#bmT-secret").addEventListener("input", () => totpRender());
+  totpSec.querySelector("#bmT-verifyBtn").addEventListener("click", () => {
+    const entry = totpSec.querySelector("#bmT-entry").value.trim();
+    const secret = totpSecretBytes();
+    const sc = Math.floor(totp.serverNow / 30);
+    const hit = [-1, 0, 1].findIndex(d =>
+      bmHotpDetail(secret, sc + d, totp.digits).code === entry);
+    const el = totpSec.querySelector("#bmT-verdict");
+    if (!entry) { el.textContent = "Type the code first — try the big one above, then an old one."; el.style.color = "var(--muted)"; return; }
+    if (hit >= 0) {
+      el.textContent = "✓ Accepted — matches the " + ["previous", "current", "next"][hit] + " counter.";
+      el.style.color = "var(--green)";
+    } else {
+      el.textContent = "✗ Rejected — not in the ±1 window (wrong secret, stale code, or a guess).";
+      el.style.color = "var(--red)";
+    }
+  });
+  askQuizBM(totpSec, "bmT", [
+    { q: "Predict first: the client clock is 45 seconds fast. Its code will…",
+      opts: ["Always be rejected", "Usually still be accepted — 45 s of skew lands one or two counters ahead, and ±1 covers one",
+             "Be accepted forever, codes do not expire"],
+      a: 1, why: "Counter = floor(time/30), so 45 s of skew puts the client one counter ahead most of the time and two ahead near a boundary. The ±1 window absorbs the first case and rejects the second — which is why a badly skewed phone fails intermittently, not always." },
+    { q: "Predict first: an attacker records a valid code and replays it 20 seconds later. What stops them?",
+      opts: ["The code itself — it is single-use by construction",
+             "Nothing in TOTP itself; the server must remember used counters and refuse repeats",
+             "HMAC-SHA-1 detects the replay"],
+      a: 1, why: "TOTP codes are bearer tokens for their whole acceptance window. Replay defence is server-side bookkeeping: store the last accepted counter per user and reject anything at or below it, plus rate-limit attempts." },
+    { q: "Predict first: why dynamic truncation — offset from the hash's own last nibble — instead of just taking the first four bytes?",
+      opts: ["It makes the code longer",
+             "RFC 4226 chose it so the extracted bits depend on the whole hash output position, avoiding any fixed-position weakness in the MAC",
+             "It encrypts the counter"],
+      a: 1, why: "Dynamic truncation was a deliberate RFC 4226 design choice: the offset varies per hash, so no fixed 31-bit slice of HMAC output is always exposed. The top bit is masked so the value is a positive 31-bit integer on every platform." }
+  ], totp, totpRender);
+  totpRender();
+
+  /* ============ 3) Two-phase commit UI ============ */
+  const tpc = { answered: false, votes: [true, true, true], failure: "none", step: 0, run: null };
+  const tpcSec = document.createElement("section");
+  tpcSec.className = "card stage-card"; tpcSec.id = "twoPhaseCommitCard"; tpcSec.style.marginTop = "16px";
+  tpcSec.innerHTML =
+    '<span class="stage-tag">Operating Systems · distributed transactions</span>' +
+    "<h2>Two-phase commit — all commit, or all abort, even when things crash</h2>" +
+    '<p class="what">A transaction that writes to three participants must land <b>everywhere or nowhere</b>. Two-phase commit splits the decision: in phase 1 the coordinator asks each participant to <b>prepare</b> — write undo/redo to its log, hold its locks, and vote. A <b>Yes</b> vote is a promise: “I can commit or abort whenever you say.” A <b>No</b> voter aborts immediately. In phase 2 the coordinator logs <b>one decision</b> — commit only if every vote was Yes — and broadcasts it. The log is what makes crashes survivable: a recovered coordinator re-sends the logged decision, and a recovered participant asks what it missed. The price is <b>blocking</b>: if the coordinator crashes after participants prepare but before the decision arrives, they are in-doubt, holding locks, unable to decide alone. Set the votes, inject a failure, and step through it.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">P1 vote:</span><span class="seg" role="group" aria-label="Participant 1 vote" id="bmC-v0"></span>' +
+    '<span style="font-size:13px">P2 vote:</span><span class="seg" role="group" aria-label="Participant 2 vote" id="bmC-v1"></span>' +
+    '<span style="font-size:13px">P3 vote:</span><span class="seg" role="group" aria-label="Participant 3 vote" id="bmC-v2"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Failure:</span><span class="seg" role="group" aria-label="Injected failure" id="bmC-failSeg"></span></div>' +
+    '<div class="lab-row"><button type="button" class="btn primary" id="bmC-step">Step ▸</button>' +
+    '<button type="button" class="btn" id="bmC-run">Run to end</button>' +
+    '<button type="button" class="btn" id="bmC-reset">Reset</button></div>' +
+    '<div class="seq-state" id="bmC-state" aria-live="polite"></div>' +
+    '<div class="bm-nodes" id="bmC-nodes"></div>' +
+    '<div class="bm-log" id="bmC-log" aria-label="Two-phase commit message log"></div>' +
+    '<div class="decimal-line" id="bmC-verify" aria-live="polite"></div>' +
+    '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+    '<div class="lab-check"><span class="lab-check-q" id="bmC-q"></span><span id="bmC-opts"></span>' +
+    '<button type="button" class="btn" id="bmC-newq">Another question</button>' +
+    '<div class="lab-check-fb" id="bmC-fb" aria-live="polite"></div></div>' +
+    '<details class="adv-only"><summary>Advanced — blocking, presumed abort and three-phase commit</summary>' +
+    "<p>The blocking window is fundamental to 2PC, not an implementation bug: a prepared participant that times out cannot distinguish “coordinator decided commit and crashed” from “another participant voted No”, and guessing either way can break atomicity. Practical systems shrink the window (fast coordinator recovery, replicated coordinator logs via consensus — which is how modern databases make the decision itself fault-tolerant) rather than eliminate it. Presumed-abort optimises the common failure path: if the coordinator has no record of the transaction, participants may assume abort, saving log writes. Three-phase commit adds a pre-commit phase so participants can decide without the coordinator, but it assumes bounded message delay and no network partitions; under partition it can still disagree, which is why production systems chose consensus (Paxos/Raft) for the decision record instead. Note what the self-test proves here: over all 8 vote combinations and 3 failure modes, the final state is always unanimous — commit if and only if every vote was Yes.</p></details>";
+  totpSec.parentNode.insertBefore(tpcSec, totpSec.nextSibling);
+
+  const BM_2PC_LABEL = {
+    "idle": "idle", "prepared": "prepared — promise made, locks held",
+    "blocked": "BLOCKED — in-doubt, locks held", "committed": "committed ✓",
+    "aborted": "aborted ✓", "crashed-prepared": "crashed (prepared on disk)",
+    "preparing": "phase 1: collecting votes", "crashed": "crashed ✗",
+    "recovered": "recovered — re-sending logged decision"
+  };
+  function tpcNodeClass(st) {
+    if (st === "committed" || st === "aborted" || st.indexOf("done") === 0) return " bm-node-ok";
+    if (st === "blocked" || st === "crashed" || st === "crashed-prepared") return " bm-node-bad";
+    if (st === "prepared" || st.indexOf("decided") === 0 || st.indexOf("sending") === 0) return " bm-node-wait";
+    return "";
+  }
+  function tpcReset() { tpc.run = bm2pc(tpc.votes, tpc.failure); tpc.step = 0; }
+  function tpcRender(note) {
+    if (!tpc.run) tpcReset();
+    const steps = tpc.run.steps;
+    const cur = steps[Math.min(tpc.step, steps.length - 1)];
+    const atEnd = tpc.step >= steps.length - 1;
+    const blockedNow = cur.parts.indexOf("blocked") >= 0;
+    tpcSec.querySelector("#bmC-state").innerHTML = note ||
+      (atEnd
+        ? ("Done: transaction <b>" + tpc.run.outcome + "</b> at every participant (" +
+           tpc.run.finalParts.join(", ") + "). " +
+           (tpc.run.decision === "commit"
+             ? "All three voted Yes, so commit was the only legal decision."
+             : "At least one No vote forced abort — no participant committed."))
+        : blockedNow
+          ? "<b>Blocked.</b> Prepared participants hold their locks and cannot decide alone — step on to recover the coordinator and watch the logged decision unblock them."
+          : ("Step " + (tpc.step + 1) + " of " + steps.length + " — press Step to advance the protocol."));
+    const coordLabel = BM_2PC_LABEL[cur.coord] ||
+      (cur.coord.indexOf("decided") === 0 ? "decision logged: " + cur.coord.slice(8).toUpperCase()
+       : cur.coord.indexOf("sending") === 0 ? "sending " + cur.coord.slice(8).toUpperCase()
+       : cur.coord.indexOf("done") === 0 ? "done — " + cur.coord.slice(5) : cur.coord);
+    tpcSec.querySelector("#bmC-nodes").innerHTML =
+      '<div class="bm-node' + tpcNodeClass(cur.coord) + '"><b>Coordinator</b><span class="bm-st">' + coordLabel + "</span></div>" +
+      cur.parts.map((p, i) =>
+        '<div class="bm-node' + tpcNodeClass(p) + '"><b>Participant P' + (i + 1) + "</b><span class=\"bm-st\">" +
+        (BM_2PC_LABEL[p] || p) + "</span></div>").join("");
+    tpcSec.querySelector("#bmC-log").innerHTML =
+      steps.slice(0, tpc.step + 1).map(s => "<div>" + s.log + "</div>").join("");
+    const logEl = tpcSec.querySelector("#bmC-log");
+    logEl.scrollTop = logEl.scrollHeight;
+    tpcSec.querySelector("#bmC-verify").innerHTML =
+      "Load-time check: all <b>" + BM_2PC_V.combos + "</b> vote/failure combinations ended unanimous (<b>" +
+      BM_2PC_V.atomic + "/" + BM_2PC_V.combos + "</b>); a No vote never let anyone commit (<b>" +
+      BM_2PC_V.anyNoNeverCommits + "</b>); coordinator crash produced a genuinely blocked state (<b>" +
+      BM_2PC_V.blockedSeen + "</b>).";
+    const dis = !tpc.answered;
+    tpcSec.querySelectorAll("#bmC-v0 button, #bmC-v1 button, #bmC-v2 button, #bmC-failSeg button")
+      .forEach(b => { b.disabled = dis; });
+    ["bmC-step", "bmC-run", "bmC-reset"].forEach(id => {
+      tpcSec.querySelector("#" + id).disabled = dis;
+    });
+    tpcSec.querySelector("#bmC-step").disabled = dis || atEnd;
+  }
+  [0, 1, 2].forEach(i => {
+    segBM(tpcSec.querySelector("#bmC-v" + i),
+      [{ v: "yes", label: "Yes" }, { v: "no", label: "No" }], "yes",
+      v => { tpc.votes[i] = v === "yes"; tpcReset(); tpcRender(); });
+  });
+  segBM(tpcSec.querySelector("#bmC-failSeg"),
+    [{ v: "none", label: "No failure" },
+     { v: "coordinator", label: "Coordinator crashes after logging decision" },
+     { v: "participant", label: "P2 crashes after voting" }], "none",
+    v => { tpc.failure = v; tpcReset(); tpcRender(); });
+  tpcSec.querySelector("#bmC-step").addEventListener("click", () => {
+    if (tpc.step < tpc.run.steps.length - 1) tpc.step++;
+    tpcRender();
+  });
+  tpcSec.querySelector("#bmC-run").addEventListener("click", () => {
+    tpc.step = tpc.run.steps.length - 1; tpcRender();
+  });
+  tpcSec.querySelector("#bmC-reset").addEventListener("click", () => { tpcReset(); tpcRender(); });
+  askQuizBM(tpcSec, "bmC", [
+    { q: "Predict first: P1 and P3 vote Yes, P2 votes No. The outcome must be…",
+      opts: ["Commit at P1 and P3, abort at P2 — majority wins",
+             "Abort everywhere — one No vetoes the transaction",
+             "Retry until P2 agrees"],
+      a: 1, why: "Atomicity is unanimous or nothing. The coordinator logs ABORT and broadcasts it; P1 and P3, though prepared and able to commit, must roll back. Majority rule would leave the transaction half-applied." },
+    { q: "Predict first: all vote Yes, then the coordinator crashes before sending COMMIT. A prepared participant that times out should…",
+      opts: ["Commit — everyone voted Yes, after all",
+             "Abort — the coordinator is gone",
+             "Wait, holding its locks: it cannot know the other votes or the logged decision"],
+      a: 2, why: "From P1's chair, “all Yes, decision commit, coordinator crashed” looks identical to “P2 voted No, decision abort, coordinator crashed”. Guessing can split the outcome, so 2PC blocks until the coordinator recovers and re-sends its logged decision. That blocking is the protocol's known cost." },
+    { q: "Predict first: why must the coordinator write the decision to its log before sending it to anyone?",
+      opts: ["For billing",
+             "So recovery can re-send the same decision — without the record, a crashed coordinator might decide differently the second time",
+             "Logs make messages faster"],
+      a: 1, why: "The logged decision is the single source of truth. If the coordinator sent COMMIT to P1, crashed, and on recovery chose ABORT for the rest, atomicity would break. Write-ahead logging makes the decision survive the crash that interrupts its broadcast." }
+  ], tpc, tpcRender);
+  tpcReset();
+  tpcRender();
+
+  /* ---- menu registration + counts ---- */
+  addMenuItemBM("Boards, Modulation & Projects", "fsk-lab", {
+    key: "lora-chirp-lab", label: "LoRa chirps — trade time on air for sensitivity",
+    hint: "Sweep spreading factor SF7–SF12, bandwidth and coding rate; watch symbol time, bit rate and sensitivity pull against each other on the chirp plot",
+    search: "lora chirp spread spectrum css spreading factor sf7 sf12 bandwidth symbol time tsym bit rate sensitivity snr dechirp lorawan modulation radio simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBM("loraChirpCard"); }
+  });
+  addMenuItemBM("Boards, Modulation & Projects", "lora-chirp-lab", {
+    key: "totp-lab", label: "TOTP — the six digits both sides compute",
+    hint: "HMAC-SHA-1 over the 30-second counter with dynamic truncation; skew the client clock and test the ±1 acceptance window",
+    search: "totp hotp rfc 4226 rfc 6238 two factor 2fa authenticator hmac sha1 dynamic truncation counter time step clock skew window verification simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBM("totpCard"); }
+  });
+  addMenuItemBM("Operating Systems", "cow-fork", {
+    key: "two-phase-commit-lab", label: "Two-phase commit — all commit or all abort",
+    hint: "Coordinator and three participants prepare, vote and decide; inject a No vote or a crash and watch atomicity — and blocking — play out",
+    search: "two phase commit 2pc distributed transaction coordinator participant prepare vote commit abort atomicity blocking crash recovery wal consensus simulator lab",
+    level: "advanced", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBM("twoPhaseCommitCard"); }
+  });
+  (function rebuildCountsBM() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBM = { total, counts };
+  })();
+  try {
+    window.__loraCheck = BM_LORA_V;
+    window.__totpCheck = BM_TOTP_V;
+    window.__twoPhaseCommitCheck = BM_2PC_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBMSelfTest = {
+    lora: { pass: BM_LORA_V.pass, sf7TsymMs: BM_LORA_V.sf7TsymMs, sf7Rate: BM_LORA_V.sf7Rate,
+      sf12TsymMs: BM_LORA_V.sf12TsymMs, sf12Rate: BM_LORA_V.sf12Rate,
+      sf7Sens: BM_LORA_V.sf7Sens, sf12Sens: BM_LORA_V.sf12Sens },
+    totp: { pass: BM_TOTP_V.pass, hotpOk: BM_TOTP_V.hotpOk, got: BM_TOTP_V.got,
+      totp59: BM_TOTP_V.totp59, totp1111111109: BM_TOTP_V.totp1111111109 },
+    twoPhaseCommit: { pass: BM_2PC_V.pass, combos: BM_2PC_V.combos, atomic: BM_2PC_V.atomic,
+      anyNoNeverCommits: BM_2PC_V.anyNoNeverCommits, blockedSeen: BM_2PC_V.blockedSeen },
+    counts: window.__countsBM,
+    pass: BM_LORA_V.pass && BM_TOTP_V.pass && BM_2PC_V.pass &&
+      !!$BM("loraChirpCard") && !!$BM("totpCard") && !!$BM("twoPhaseCommitCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="lora-chirp-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="totp-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="two-phase-commit-lab"]')
   };
 
 })();
