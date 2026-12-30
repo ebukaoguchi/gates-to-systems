@@ -48302,3 +48302,20 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
 
 })();
 </script>
+
+<style id="fgs-mobile-control-fit">
+/* Phone layout: intrinsic select option widths must not enlarge the page.
+   Keep native selects and all option text, and wrap the three long button groups. */
+@media (max-width:720px){
+  .tool-controls > label:has(> select.rx-sel){min-width:0;max-width:100%}
+  .tool-controls > label > select.rx-sel{min-width:0;width:100%;max-width:100%}
+  #bnD-ptSeg,#bkM-leafSeg,#bnO-cpSeg{
+    display:flex;flex-wrap:wrap;gap:4px;max-width:100%;min-width:0;
+    overflow:visible;border:0;border-radius:0
+  }
+  #bnD-ptSeg > button,#bkM-leafSeg > button,#bnO-cpSeg > button{
+    flex:0 0 auto;max-width:100%;min-height:44px;
+    border:1px solid var(--line2);border-radius:8px;white-space:normal;overflow-wrap:anywhere
+  }
+}
+</style>
