@@ -48319,3 +48319,614 @@ window.__CPU_PDF = "data:application/pdf;base64,JVBERi0xLjQKJZOMi54gUmVwb3J0TGFi
   }
 }
 </style>
+<style>
+/* ===== Round BO — reset supervisor, clock skew, fan-out ===== */
+.bo-plot{max-width:760px;margin:10px 0}
+.bo-plot svg{width:100%;height:auto;display:block;background:var(--panel2);border:1.4px solid var(--line2);border-radius:8px}
+.bo-axis{stroke:var(--line2);stroke-width:1}
+.bo-bar{fill:var(--teal)}
+.bo-bar-bad{fill:var(--red)}
+.bo-thresh{stroke:var(--red);stroke-width:1.6;stroke-dasharray:6 4}
+.bo-thresh2{stroke:var(--amber);stroke-width:1.6;stroke-dasharray:6 4}
+.bo-vcc{fill:none;stroke:var(--teal);stroke-width:2}
+.bo-rst-on{stroke:var(--red);stroke-width:2.2}
+.bo-rst-off{stroke:var(--green);stroke-width:2.2}
+.bo-clk{fill:none;stroke:var(--ink);stroke-width:1.8}
+.bo-data{fill:none;stroke:var(--teal);stroke-width:2}
+.bo-uncertain{fill:var(--amber);opacity:.30}
+.bo-win-bad{fill:var(--red);opacity:.20}
+.bo-win-ok{fill:var(--green);opacity:.16}
+</style>
+<script>
+/* ================================================================
+   ROUND BO — three new labs (2026-12-31, Oguchi: build all):
+   1) reset-supervisor-lab — power-on reset + brown-out: a
+      supervisor holds the CPU in reset until the rail crosses
+      its release threshold plus a timeout; hysteresis decides
+      whether a mid-level dip restarts the machine (Boards,
+      after eye-diagram-lab).
+   2) fanout-lab — fan-out and logic-family loading: DC fan-out
+      from datasheet currents, noise margins that no fan-out
+      can fix, and the capacitive loading that limits CMOS in
+      practice (Computer Organization, after circ-gatelab;
+      card after reset-supervisor).
+   3) clock-skew-lab — clock skew, setup and hold: positive
+      skew helps setup and hurts hold by the same picoseconds,
+      and hold violations ignore the clock period entirely
+      (Computer Architecture, after riscv-pipe; card after
+      dvfs-lab).
+   Everything loads paused; controls locked until prediction.
+   ================================================================ */
+(function roundBO() {
+  const $BO = id => document.getElementById(id);
+  function jumpBO(id) { const el = id && $BO(id); if (el) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60); }
+  function sayBO(el, ok, msg) { if (!el) return; el.textContent = (ok ? "✓ " : "✗ ") + msg; el.style.color = ok ? "var(--green)" : "var(--red)"; }
+  function optBtnsBO(host, labels, onPick) {
+    host.innerHTML = "";
+    labels.forEach((lab, i) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = lab; b.addEventListener("click", () => onPick(i, b)); host.appendChild(b); });
+  }
+  function segBO(host, items, cur, onPick) {
+    host.innerHTML = "";
+    items.forEach(it => {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.boval = it.v;
+      b.setAttribute("aria-pressed", String(it.v) === String(cur) ? "true" : "false"); b.textContent = it.label;
+      b.addEventListener("click", () => { host.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false")); onPick(it.v); });
+      host.appendChild(b);
+    });
+  }
+  function askQuizBO(sec, prefix, qs, state, onAnswered) {
+    let qi = 0;
+    function ask() {
+      const Q = qs[qi % qs.length];
+      sec.querySelector("#" + prefix + "-q").textContent = Q.q;
+      optBtnsBO(sec.querySelector("#" + prefix + "-opts"), Q.opts, (i, btn) => {
+        sayBO(sec.querySelector("#" + prefix + "-fb"), i === Q.a, (i === Q.a ? "Correct. " : "Not quite. ") + Q.why);
+        if (!state.answered) { state.answered = true; onAnswered(); }
+        sec.querySelector("#" + prefix + "-opts").querySelectorAll("button").forEach(x => x.classList.toggle("primary", x === btn && i === Q.a));
+      });
+    }
+    sec.querySelector("#" + prefix + "-newq").addEventListener("click", () => { qi++; ask(); });
+    ask();
+  }
+  function addMenuItemBO(groupName, afterKey, spec) {
+    const list = $BO("menuList"); if (!list) return false;
+    if (list.querySelector('[data-key="' + spec.key + '"]')) return false;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "menu-item"; b.dataset.key = spec.key;
+    b.dataset.search = (spec.label + " " + spec.hint + " " + spec.search).toLowerCase();
+    if (spec.level) b.dataset.uxlevel = spec.level;
+    b.innerHTML = '<span class="mi-dot" aria-hidden="true"></span><span class="mi-label"></span><small></small>';
+    b.querySelector(".mi-label").textContent = spec.label;
+    b.querySelector("small").textContent = spec.hint;
+    b.addEventListener("click", () => { const p = $BO("menuPanel"); if (p) p.hidden = true; const mb = $BO("menuBtn"); if (mb) mb.setAttribute("aria-expanded", "false"); spec.go(); });
+    if (afterKey) {
+      const anchor = list.querySelector('[data-key="' + afterKey + '"]');
+      if (anchor) { anchor.parentNode.insertBefore(b, anchor.nextSibling); return true; }
+    }
+    let sib = null, inGroup = false;
+    Array.prototype.slice.call(list.children).forEach(el => {
+      if (el.classList.contains("menu-group")) inGroup = (el.dataset.group || "").trim() === groupName;
+      else if (inGroup && el.classList.contains("menu-item")) sib = el;
+    });
+    if (sib) sib.parentNode.insertBefore(b, sib.nextSibling); else list.appendChild(b);
+    return true;
+  }
+  function quizBlockBO(p) {
+    return '<div class="ctrl-label" style="margin-top:10px">Predict first — then check</div>' +
+      '<div class="lab-check"><span class="lab-check-q" id="' + p + '-q"></span><span id="' + p + '-opts"></span>' +
+      '<button type="button" class="btn" id="' + p + '-newq">Another question</button>' +
+      '<div class="lab-check-fb" id="' + p + '-fb" aria-live="polite"></div></div>';
+  }
+  function cardBO(id, afterId) {
+    const sec = document.createElement("section");
+    sec.className = "card stage-card"; sec.id = id; sec.style.marginTop = "16px";
+    const anchor = $BO(afterId);
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sec, anchor.nextSibling);
+    else { const cv = $BO("circuitsView"); if (cv) cv.appendChild(sec); }
+    return sec;
+  }
+
+  /*BO-PURE-START*/
+  /* ============ 1) Reset supervisor model ============
+     Rail target 3.3 V. The supervisor (typical 2.93 V class,
+     e.g. a MAX809/TPS3839-style part) asserts RESET whenever
+     Vcc < V_FALL = 2.93 V and releases it only after Vcc has
+     stayed above V_RISE = 3.01 V — 80 mV of hysteresis — for
+     the full reset timeout t_d. A brown-out is a 30 ms dip
+     (5 ms edges) centred at t = 350 ms. Because re-asserting
+     needs V_FALL while releasing needs V_RISE, a dip that
+     lands between the thresholds changes nothing: that gap
+     is what hysteresis is for. Simulated at 0.25 ms steps. */
+  const BO_VDD = 3.3, BO_VFALL = 2.93, BO_VRISE = 3.01, BO_TEND = 600;
+  function boVcc(t, rampMs, dipDepth) {
+    let v = t >= rampMs ? BO_VDD : BO_VDD * t / rampMs;
+    if (dipDepth !== null) {
+      const depth = BO_VDD - dipDepth;
+      let p = 0;
+      if (t >= 350 && t < 355) p = (t - 350) / 5;
+      else if (t >= 355 && t < 380) p = 1;
+      else if (t >= 380 && t < 385) p = 1 - (t - 380) / 5;
+      v -= depth * p;
+    }
+    return v;
+  }
+  function boReset(rampMs, timeoutMs, dipDepth) {
+    let asserted = true, aboveSince = null;
+    let pulses = 1, firstRelease = null, lastRelease = null, lastAssert = 0;
+    const events = [{ t: 0, asserted: true }];
+    for (let t = 0; t <= BO_TEND; t += 0.25) {
+      const v = boVcc(t, rampMs, dipDepth);
+      if (asserted) {
+        if (v > BO_VRISE) {
+          if (aboveSince === null) aboveSince = t;
+          if (t - aboveSince >= timeoutMs) {
+            asserted = false; lastRelease = t;
+            if (firstRelease === null) firstRelease = t;
+            events.push({ t, asserted: false });
+          }
+        } else aboveSince = null;
+      } else if (v < BO_VFALL) {
+        asserted = true; pulses++; lastAssert = t; aboveSince = null;
+        events.push({ t, asserted: true });
+      }
+    }
+    return { rampMs, timeoutMs, dipDepth, pulses, firstRelease, lastRelease,
+             booted: lastRelease !== null && !asserted, events };
+  }
+  function boResetVerify() {
+    const plain = boReset(20, 140, null);        // one pulse, release ~158 ms
+    const deep = boReset(20, 140, 2.60);         // dip below V_FALL: 2nd pulse
+    const mid = boReset(20, 140, 2.95);          // between thresholds: saved
+    const shallow = boReset(20, 140, 3.05);      // above both: nothing
+    const slow = boReset(300, 140, null);        // slow ramp: release ~414 ms
+    return { pass: plain.pulses === 1 && plain.firstRelease > 155 && plain.firstRelease < 162 &&
+                   deep.pulses === 2 && deep.lastRelease > 518 && deep.lastRelease < 528 &&
+                   mid.pulses === 1 && shallow.pulses === 1 &&
+                   slow.firstRelease > 408 && slow.firstRelease < 420,
+             plainRelease: plain.firstRelease, deepRelease: deep.lastRelease,
+             slowRelease: slow.firstRelease };
+  }
+
+  /* ============ 2) Fan-out model ============
+     Textbook 5 V datasheet values (Wakerly-style tables).
+     Currents in mA. DC fan-out is set state by state:
+     FO_H = I_OH / I_IH, FO_L = I_OL / |I_IL|, and the
+     usable fan-out is the smaller. Noise margins
+     NM_H = V_OH(driver) - V_IH(load) and
+     NM_L = V_IL(load) - V_OL(driver) are checked first:
+     a negative margin is a wiring error no load count
+     can fix (74LS HIGH at 2.7 V never reaches the 3.5 V
+     a 74HC input demands; 74HCT inputs exist precisely
+     to accept TTL levels). CMOS loads draw ~1 uA of DC,
+     so their practical limit is capacitive: every load
+     adds its input capacitance plus ~5 pF of wiring, and
+     delay grows past the 15 pF datasheet test load. */
+  const BO_FAM = {
+    LS:  { name: "74LS (TTL)",  voh: 2.7, vol: 0.5, vih: 2.0, vil: 0.8, iih: 0.020, iil: 0.400, ioh: 0.4, iol: 8, cin: 5, t0: 10, rate: 0.03 },
+    HC:  { name: "74HC (CMOS)", voh: 4.4, vol: 0.1, vih: 3.5, vil: 1.5, iih: 0.001, iil: 0.001, ioh: 4,   iol: 4, cin: 5, t0: 8,  rate: 0.05 },
+    HCT: { name: "74HCT",       voh: 4.4, vol: 0.1, vih: 2.0, vil: 0.8, iih: 0.001, iil: 0.001, ioh: 4,   iol: 4, cin: 5, t0: 8,  rate: 0.05 }
+  };
+  function boFanout(drvKey, loadKey, n) {
+    const d = BO_FAM[drvKey], l = BO_FAM[loadKey];
+    const foH = Math.floor(d.ioh / l.iih + 1e-9), foL = Math.floor(d.iol / l.iil + 1e-9);
+    const foDC = Math.min(foH, foL);
+    const nmH = d.voh - l.vih, nmL = l.vil - d.vol;
+    const compatible = nmH >= 0 && nmL >= 0;
+    const iHigh = n * l.iih, iLow = n * l.iil;
+    const cTot = n * (l.cin + 5);
+    const delayAdd = Math.max(0, cTot - 15) * d.rate;
+    const tpd = d.t0 + delayAdd;
+    const overH = iHigh > d.ioh, overL = iLow > d.iol;
+    return { drvKey, loadKey, n, foH, foL, foDC, nmH, nmL, compatible,
+             iHigh, iLow, cTot, delayAdd, tpd, overH, overL,
+             ok: compatible && !overH && !overL,
+             limitState: foL < foH ? "LOW" : (foH < foL ? "HIGH" : "both") };
+  }
+  function boFanoutVerify() {
+    const lsls = boFanout("LS", "LS", 10);
+    const hcls = boFanout("HC", "LS", 10);
+    const lshc = boFanout("LS", "HC", 1);
+    const lshct = boFanout("LS", "HCT", 1);
+    const hchc40 = boFanout("HC", "HC", 40);
+    const hcls20 = boFanout("HC", "LS", 20);
+    return { pass: lsls.foDC === 20 && hcls.foDC === 10 && hcls.limitState === "LOW" &&
+                   Math.abs(lshc.nmH + 0.8) < 1e-9 && !lshc.compatible &&
+                   lshct.compatible && Math.abs(lshct.nmH - 0.7) < 1e-9 &&
+                   hchc40.foDC >= 1000 && hchc40.delayAdd > 10 &&
+                   hcls20.overL && !hcls20.ok,
+             lsFo: lsls.foDC, hcLsFo: hcls.foDC, lsHcNmH: +lshc.nmH.toFixed(2),
+             hcDelay40: +hchc40.delayAdd.toFixed(1) };
+  }
+
+  /* ============ 3) Clock-skew model ============
+     Launch flip-flop -> combinational path -> capture
+     flip-flop. The capture clock arrives skew ps after the
+     launch clock (positive skew = capture clock late).
+       setup slack = T + skew - (t_cq + t_pd + t_setup)
+       hold  slack = (t_cq,min + t_cd) - (skew + t_hold)
+     The same skew enters with opposite signs: picoseconds
+     borrowed from the hold check are lent to the setup
+     check. Hold slack has no T in it at all — a hold
+     violation cannot be fixed by slowing the clock, only
+     by adding delay to the data path (or removing skew). */
+  const BO_TCQ = 80, BO_TCQMIN = 50, BO_TSETUP = 70, BO_THOLD = 60;
+  const BO_PATHS = {
+    fast:    { label: "Fast path (cd 60 ps, pd 500 ps)",   cd: 60,  pd: 500 },
+    typical: { label: "Typical path (cd 120 ps, pd 800 ps)", cd: 120, pd: 800 },
+    slow:    { label: "Slow path (cd 240 ps, pd 1200 ps)", cd: 240, pd: 1200 }
+  };
+  function boSkew(periodPs, skewPs, pathKey) {
+    const p = BO_PATHS[pathKey];
+    const setupSlack = periodPs + skewPs - (BO_TCQ + p.pd + BO_TSETUP);
+    const holdSlack = (BO_TCQMIN + p.cd) - (skewPs + BO_THOLD);
+    return { periodPs, skewPs, pathKey, cd: p.cd, pd: p.pd,
+             setupSlack, holdSlack,
+             setupOk: setupSlack >= 0, holdOk: holdSlack >= 0,
+             earliest: BO_TCQMIN + p.cd, latest: BO_TCQ + p.pd,
+             captureEdge: periodPs + skewPs };
+  }
+  function boSkewVerify() {
+    const nominal = boSkew(2000, 0, "typical");
+    const posSkew = boSkew(2000, 500, "fast");
+    const negSkew = boSkew(1000, -300, "typical");
+    const holdT1 = boSkew(1000, 150, "typical"), holdT4 = boSkew(4000, 150, "typical");
+    return { pass: nominal.setupOk && nominal.holdOk &&
+                   nominal.setupSlack === 1050 && nominal.holdSlack === 110 &&
+                   !posSkew.holdOk && posSkew.setupOk && posSkew.holdSlack === -450 &&
+                   !negSkew.setupOk && negSkew.holdOk && negSkew.setupSlack === -250 &&
+                   holdT1.holdSlack === holdT4.holdSlack,
+             nomSetup: nominal.setupSlack, nomHold: nominal.holdSlack,
+             posHold: posSkew.holdSlack, negSetup: negSkew.setupSlack };
+  }
+  /*BO-PURE-END*/
+
+  const BO_RST_V = boResetVerify();
+  const BO_FAN_V = boFanoutVerify();
+  const BO_SKW_V = boSkewVerify();
+
+  /* ============ 1) Reset supervisor UI ============ */
+  const rst = { answered: false, ramp: 20, timeout: 140, dip: 2.60 };
+  const rstSec = cardBO("resetSupervisorCard", "eyeDiagramCard");
+  rstSec.innerHTML =
+    '<span class="stage-tag">Boards, Modulation &amp; Projects · power-on reset and brown-out</span>' +
+    "<h2>Reset supervisor — the chip that says when power is real</h2>" +
+    '<p class="what">A processor released from reset the instant its rail wobbles past a logic threshold will boot on a half-risen supply, execute garbage, and corrupt memory in ways that look like software bugs. So real boards carry a <b>supervisor</b>: a tiny chip that holds <b>RESET asserted</b> until the rail crosses a precise threshold and then stays there for a <b>reset timeout</b> (here 140 ms class) while the supply settles and the oscillator starts. It also watches for <b>brown-out</b>: if the rail sags below the falling threshold mid-run, RESET re-asserts and the machine restarts cleanly instead of staggering on corrupted state. The subtlety is <b>hysteresis</b>: this supervisor re-asserts below <b>2.93 V</b> but only releases above <b>3.01 V</b>. A dip that lands between those two numbers — too low to release on, too high to reset on — changes nothing at all. Pick a ramp, a timeout and a dip, and count the reset pulses.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Supply ramp:</span><span class="seg" role="group" aria-label="Supply ramp time to 3.3 volts" id="boR-rampSeg"></span>' +
+    '<span style="font-size:13px">Reset timeout:</span><span class="seg" role="group" aria-label="Reset timeout after threshold crossing" id="boR-tdSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Brown-out dip at 350 ms (30 ms):</span><span class="seg" role="group" aria-label="Brown-out dip depth" id="boR-dipSeg"></span></div>' +
+    '<div class="seq-state" id="boR-state" aria-live="polite"></div>' +
+    '<div class="bo-plot" id="boR-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="boR-table" aria-label="Reset pulses, release times and boot outcome"></table></div>' +
+    '<div class="decimal-line" id="boR-verify" aria-live="polite"></div>' +
+    quizBlockBO("boR") +
+    '<details class="adv-only"><summary>Advanced — supervisor variants, watchdog timers and why the timeout is long</summary>' +
+    "<p>Supervisors come as fixed-threshold parts (2.63, 2.93, 3.08, 4.38 V and friends, matched to the rail and the CPU's minimum), with timeout options from a few milliseconds to over a second, open-drain or push-pull outputs, and often a manual-reset input and a watchdog: if firmware stops petting the watchdog timer, the supervisor resets a hung processor exactly as if the power had failed. The long timeout is not superstition — crystal oscillators can take milliseconds to start and stabilise, PLLs need lock time, and flash and EEPROM have their own power-up sequencing; releasing reset into a clock that has not started is the same bug as releasing it into a rail that has not risen. Multiple rails add sequencing supervisors that release each domain in order. The failure this lab cannot show but every bench tech knows: a supervisor with too little hysteresis and a noisy rail chatters — dozens of reset pulses at the threshold — which is why the 80 mV gap between assert and release is a feature, not sloppiness.</p></details>";
+  function rstRender() {
+    const m = boReset(rst.ramp, rst.timeout, rst.dip);
+    const dipTxt = rst.dip === null ? "no dip" :
+      (rst.dip >= 3.05 ? "a shallow dip to 3.05 V (above both thresholds)" :
+       rst.dip >= 2.95 ? "a dip to 2.95 V (between the thresholds)" : "a deep dip to 2.60 V (below the 2.93 V assert threshold)");
+    rstSec.querySelector("#boR-state").innerHTML =
+      "Ramp <b>" + rst.ramp + " ms</b>, timeout <b>" + rst.timeout + " ms</b>, " + dipTxt +
+      ": the supervisor produces <b>" + m.pulses + " reset pulse" + (m.pulses > 1 ? "s" : "") + "</b>. " +
+      (m.firstRelease !== null ? "First release at <b>" + m.firstRelease.toFixed(0) + " ms</b>. " : "RESET never releases in the window. ") +
+      (m.pulses > 1 ? "The dip re-asserts RESET and the processor <b>restarts</b>; it runs again only at <b>" + m.lastRelease.toFixed(0) + " ms</b>, a full timeout after the rail recovers — the brown-out costs about " + Math.round(m.lastRelease - 385) + " ms of downtime after a 35 ms sag."
+        : "RESET never re-asserts, so the processor boots once and keeps running through the event.");
+    const W = 720, H = 262, x0 = 56, x1 = 700;
+    const X = t => x0 + (t / BO_TEND) * (x1 - x0);
+    const Yv = v => 148 - (v / 3.6) * 118;
+    let path = "";
+    for (let t = 0; t <= BO_TEND; t += 2) {
+      path += (t === 0 ? "M" : " L") + X(t).toFixed(1) + " " + Yv(boVcc(t, rst.ramp, rst.dip)).toFixed(1);
+    }
+    const Yr = a => a ? 232 : 192;
+    let rstOn = "M" + X(0).toFixed(1) + " " + Yr(true), rstOff = "";
+    let cur = true, px = 0;
+    m.events.forEach(ev => {
+      const seg = " L" + X(ev.t).toFixed(1) + " " + Yr(cur) + " L" + X(ev.t).toFixed(1) + " " + Yr(ev.asserted);
+      if (cur) rstOn += seg; else rstOff += "M" + X(px).toFixed(1) + " " + Yr(false) + seg;
+      cur = ev.asserted; px = ev.t;
+    });
+    if (cur) rstOn += " L" + X(BO_TEND).toFixed(1) + " " + Yr(true);
+    else rstOff += "M" + X(px).toFixed(1) + " " + Yr(false) + " L" + X(BO_TEND).toFixed(1) + " " + Yr(false);
+    rstSec.querySelector("#boR-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Supply voltage rising to 3.3 volts with threshold lines at 3.01 and 2.93 volts, any brown-out dip, and the RESET signal below releasing only after the timeout">' +
+      '<line x1="' + x0 + '" y1="' + Yv(0) + '" x2="' + x1 + '" y2="' + Yv(0) + '" class="bo-axis"/>' +
+      '<line x1="' + x0 + '" y1="' + Yv(BO_VRISE) + '" x2="' + x1 + '" y2="' + Yv(BO_VRISE) + '" class="bo-thresh2"/>' +
+      '<line x1="' + x0 + '" y1="' + Yv(BO_VFALL) + '" x2="' + x1 + '" y2="' + Yv(BO_VFALL) + '" class="bo-thresh"/>' +
+      '<path class="bo-vcc" d="' + path + '"/>' +
+      '<path class="bo-rst-on" fill="none" d="' + rstOn + '"/>' +
+      (rstOff ? '<path class="bo-rst-off" fill="none" d="' + rstOff + '"/>' : "") +
+      '<text x="' + (x1 - 168) + '" y="' + (Yv(BO_VRISE) - 6) + '" font-size="13" fill="var(--ink)">release 3.01 V</text>' +
+      '<text x="' + (x1 - 168) + '" y="' + (Yv(BO_VFALL) + 16) + '" font-size="13" fill="var(--ink)">assert 2.93 V</text>' +
+      '<text x="2" y="' + (Yv(3.3) + 4) + '" font-size="13" fill="var(--ink)">Vcc</text>' +
+      '<text x="2" y="' + (Yr(true) + 4) + '" font-size="13" fill="var(--ink)">RST</text>' +
+      '<text x="' + x0 + '" y="' + (H - 6) + '" font-size="13" fill="var(--ink)">0 ms</text>' +
+      '<text x="' + (x1 - 52) + '" y="' + (H - 6) + '" font-size="13" fill="var(--ink)">600 ms</text></svg>';
+    rstSec.querySelector("#boR-table").innerHTML =
+      "<tr><th>Ramp</th><th>Timeout</th><th>Dip</th><th>Reset pulses</th><th>First release</th><th>Final release</th><th>Outcome</th></tr>" +
+      "<tr><td>" + rst.ramp + " ms</td><td>" + rst.timeout + " ms</td><td>" + (rst.dip === null ? "none" : rst.dip.toFixed(2) + " V") +
+      "</td><td><b>" + m.pulses + "</b></td><td>" + (m.firstRelease !== null ? m.firstRelease.toFixed(0) + " ms" : "—") +
+      "</td><td>" + (m.lastRelease !== null ? m.lastRelease.toFixed(0) + " ms" : "—") +
+      "</td><td><b>" + (m.pulses > 1 ? "Restarted by brown-out" : "Clean single boot") + "</b></td></tr>";
+    rstSec.querySelector("#boR-verify").innerHTML =
+      "Load-time check: a plain 20 ms ramp releases at <b>" + BO_RST_V.plainRelease.toFixed(0) +
+      " ms</b> (threshold crossing plus the full 140 ms timeout); a deep dip forces a second pulse ending at <b>" +
+      BO_RST_V.deepRelease.toFixed(0) + " ms</b>; a 300 ms ramp releases at <b>" + BO_RST_V.slowRelease.toFixed(0) +
+      " ms</b>; dips to 3.05 V and 2.95 V both leave the count at <b>1</b>.";
+    const dis = !rst.answered;
+    rstSec.querySelectorAll("#boR-rampSeg button, #boR-tdSeg button, #boR-dipSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBO(rstSec.querySelector("#boR-rampSeg"),
+    [{ v: 1, label: "1 ms (stiff supply)" }, { v: 20, label: "20 ms" }, { v: 100, label: "100 ms" }, { v: 300, label: "300 ms (soft supply)" }], 20,
+    v => { rst.ramp = Number(v); rstRender(); });
+  segBO(rstSec.querySelector("#boR-tdSeg"),
+    [{ v: 20, label: "20 ms" }, { v: 140, label: "140 ms" }, { v: 280, label: "280 ms" }], 140,
+    v => { rst.timeout = Number(v); rstRender(); });
+  segBO(rstSec.querySelector("#boR-dipSeg"),
+    [{ v: "none", label: "No dip" }, { v: 3.05, label: "Dip to 3.05 V" }, { v: 2.95, label: "Dip to 2.95 V" }, { v: 2.60, label: "Dip to 2.60 V" }], 2.60,
+    v => { rst.dip = v === "none" ? null : Number(v); rstRender(); });
+  askQuizBO(rstSec, "boR", [
+    { q: "Predict first: the machine is running and the rail dips to 2.95 V for 30 ms — below the 3.01 V release threshold. What happens?",
+      opts: ["It resets: anything below the release threshold re-asserts RESET",
+             "Nothing: re-asserting needs the lower 2.93 V falling threshold, and 2.95 V never reaches it — that gap is the hysteresis",
+             "It resets only if the dip lasts longer than the timeout"],
+      a: 1, why: "Assert and release thresholds are different numbers on purpose. Release happens above 3.01 V after the timeout; a fresh reset needs a fall below 2.93 V. A 2.95 V dip sits in the dead band between them, so the supervisor ignores it — without that band, rail noise near one threshold would chatter the machine in and out of reset." },
+    { q: "Predict first: why does the supervisor wait the full timeout after the rail crosses 3.01 V instead of releasing RESET immediately?",
+      opts: ["To charge an internal capacitor, nothing more",
+             "Crossing a voltage says nothing about stability: the timeout lets the rail settle, the crystal start and PLLs lock before the first instruction executes",
+             "Immediate release would damage the supervisor"],
+      a: 1, why: "A threshold crossing is an instant, not a guarantee. Supplies ring and sag under the inrush of a waking system, and oscillators take milliseconds to reach full amplitude and stable frequency. The timeout is bought stability: cheap insurance against booting a processor into a clock and rail that are not ready, which fails intermittently and defies debugging." },
+    { q: "Predict first: a deep dip to 2.60 V lasts 30 ms, but with a 140 ms timeout the machine is down for roughly 175 ms after the dip starts. Why so long?",
+      opts: ["The supervisor is damaged by deep dips",
+             "Recovery restarts the whole sequence: the rail must climb back above 3.01 V and then sit there for the full timeout before release",
+             "The processor needs 140 ms to notice the dip"],
+      a: 1, why: "A brown-out reset is a power-on reset. Once RESET re-asserts, release follows the same rule as at switch-on: cross the release threshold, then wait the entire timeout. The dip itself is 30 ms; the remaining ~145 ms is the price of a guaranteed-clean restart, which is why brown-out duration and downtime are never the same number." }
+  ], rst, rstRender);
+  rstRender();
+
+  /* ============ 2) Fan-out UI ============ */
+  const fan = { answered: false, drv: "HC", load: "LS", n: 10 };
+  const fanSec = cardBO("fanoutCard", "resetSupervisorCard");
+  fanSec.innerHTML =
+    '<span class="stage-tag">Logic &amp; Circuits · fan-out and logic families</span>' +
+    "<h2>Fan-out — how many inputs can one output really drive?</h2>" +
+    '<p class="what">Every logic output has a current budget and every input is a load on it. <b>DC fan-out</b> is computed state by state from the datasheet: in the HIGH state the driver must source every load\'s I<sub>IH</sub> from its I<sub>OH</sub>; in the LOW state it must sink every I<sub>IL</sub> within its I<sub>OL</sub>. The smaller ratio is the fan-out, and the states rarely agree — a 74HC output can feed 200 TTL inputs HIGH but only 10 LOW. Before counting, check the <b>noise margins</b>: if the driver\'s V<sub>OH</sub> does not reach the load\'s V<sub>IH</sub>, the margin is negative and <i>no</i> number of loads works — that is why 74LS cannot drive 74HC directly, and why <b>74HCT</b> (CMOS with TTL-level inputs) exists. CMOS loads draw almost no DC current, so their limit arrives differently: each input adds capacitance, edges slow, and propagation delay climbs. Drive, load, count — then read which limit actually binds.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Driver:</span><span class="seg" role="group" aria-label="Driver logic family" id="boF-drvSeg"></span>' +
+    '<span style="font-size:13px">Loads:</span><span class="seg" role="group" aria-label="Load logic family" id="boF-loadSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Number of loads:</span><span class="seg" role="group" aria-label="Number of load inputs" id="boF-nSeg"></span></div>' +
+    '<div class="seq-state" id="boF-state" aria-live="polite"></div>' +
+    '<div class="bo-plot" id="boF-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="boF-table" aria-label="Noise margins, fan-out by state, load currents, capacitance and delay"></table></div>' +
+    '<div class="decimal-line" id="boF-verify" aria-live="polite"></div>' +
+    quizBlockBO("boF") +
+    '<details class="adv-only"><summary>Advanced — unit loads, derating and what actually limits a bus</summary>' +
+    "<p>Datasheets once normalised everything to the unit load of the family (one standard TTL input: 1.6 mA LOW, 40 µA HIGH for 7400-series; 74LS redefined it at 0.4 mA / 20 µA), and fan-out was quoted in those units — an output rated 10 unit loads drives ten standard inputs but only five double-width ones. CMOS changed the question: with input currents in microamps, DC fan-outs run to thousands and are meaningless, so manufacturers specify delay against load capacitance instead (a 74HC gate quoted at 15 pF may take three times as long at 150 pF), and the real limits on a CMOS bus are edge rate, ringing on unterminated lines, and the ground bounce of many outputs switching at once. Mixed-voltage systems repeat this lab at 3.3 V and 1.8 V with level shifters as the answer when margins go negative. The discipline survives every technology change: compute both states, check the margins before the currents, and never trust a connection that only works because the bench sample happened to have a kind threshold.</p></details>";
+  function fanRender() {
+    const m = boFanout(fan.drv, fan.load, fan.n);
+    const d = BO_FAM[fan.drv], l = BO_FAM[fan.load];
+    let verdict;
+    if (!m.compatible) verdict = "The levels are <b>incompatible</b>: noise margin " + (m.nmH < 0 ? "NM<sub>H</sub> = " + m.nmH.toFixed(1) + " V" : "NM<sub>L</sub> = " + m.nmL.toFixed(1) + " V") +
+      " is negative, so a HIGH from the driver is not guaranteed to be read as HIGH. Fan-out is irrelevant until the levels agree — change the load family (HCT accepts TTL levels) or add a level shifter.";
+    else if (!m.ok) verdict = "Levels are fine but the output is <b>overloaded in the " + (m.overL ? "LOW" : "HIGH") + " state</b>: " + fan.n +
+      " loads need <b>" + (m.overL ? m.iLow.toFixed(2) : m.iHigh.toFixed(3)) + " mA</b> against a " + (m.overL ? d.iol : d.ioh) +
+      " mA budget. DC fan-out for this pairing is <b>" + m.foDC + "</b>, limited by the " + m.limitState + " state.";
+    else verdict = "This works: margins are positive and " + fan.n + " load" + (fan.n > 1 ? "s sit" : " sits") +
+      " inside the DC fan-out of <b>" + m.foDC + "</b> (" + m.limitState + "-state limited). Total load capacitance is <b>" +
+      m.cTot + " pF</b>, putting propagation delay near <b>" + m.tpd.toFixed(1) + " ns</b>" +
+      (m.delayAdd > 0 ? " — <b>" + m.delayAdd.toFixed(1) + " ns</b> of that is capacitive loading past the 15 pF test load." : ".");
+    fanSec.querySelector("#boF-state").innerHTML =
+      "<b>" + d.name + "</b> driving <b>" + fan.n + " × " + l.name + "</b> inputs. " + verdict;
+    const W = 720, H = 218, x0 = 150, x1 = 690;
+    const maxH = Math.max(m.iHigh, d.ioh) * 1.18, maxL = Math.max(m.iLow, d.iol) * 1.18;
+    const XH = v => x0 + (v / maxH) * (x1 - x0), XL = v => x0 + (v / maxL) * (x1 - x0);
+    fanSec.querySelector("#boF-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Load current demanded versus driver capability in the HIGH and LOW states; red bars exceed the budget">' +
+      '<text x="4" y="52" font-size="13" fill="var(--ink)">HIGH state</text>' +
+      '<rect x="' + x0 + '" y="38" width="' + (XH(m.iHigh) - x0).toFixed(1) + '" height="20" class="' + (m.overH ? "bo-bar-bad" : "bo-bar") + '"/>' +
+      '<line x1="' + XH(d.ioh) + '" y1="30" x2="' + XH(d.ioh) + '" y2="66" class="bo-thresh"/>' +
+      '<text x="' + (XH(d.ioh) + 8) + '" y="52" font-size="13" fill="var(--ink)">I_OH budget ' + d.ioh + ' mA</text>' +
+      '<text x="' + x0 + '" y="82" font-size="13" fill="var(--ink)">drawn: ' + m.iHigh.toFixed(3) + ' mA (' + fan.n + ' × ' + l.iih + ' mA)</text>' +
+      '<text x="4" y="140" font-size="13" fill="var(--ink)">LOW state</text>' +
+      '<rect x="' + x0 + '" y="126" width="' + (XL(m.iLow) - x0).toFixed(1) + '" height="20" class="' + (m.overL ? "bo-bar-bad" : "bo-bar") + '"/>' +
+      '<line x1="' + XL(d.iol) + '" y1="118" x2="' + XL(d.iol) + '" y2="154" class="bo-thresh"/>' +
+      '<text x="' + (XL(d.iol) + 8) + '" y="140" font-size="13" fill="var(--ink)">I_OL budget ' + d.iol + ' mA</text>' +
+      '<text x="' + x0 + '" y="170" font-size="13" fill="var(--ink)">drawn: ' + m.iLow.toFixed(2) + ' mA (' + fan.n + ' × ' + l.iil + ' mA)</text>' +
+      '<text x="' + x0 + '" y="200" font-size="13" fill="var(--ink)">DC fan-out: HIGH ' + m.foH + ', LOW ' + m.foL + ' → usable ' + m.foDC + '</text></svg>';
+    fanSec.querySelector("#boF-table").innerHTML =
+      "<tr><th>Quantity</th><th>Value</th><th>Meaning</th></tr>" +
+      "<tr><td>NM<sub>H</sub> = V<sub>OH</sub> − V<sub>IH</sub></td><td><b>" + m.nmH.toFixed(1) + " V</b></td><td>" + (m.nmH >= 0 ? "HIGH level is recognised, with margin" : "HIGH level may not be recognised — fatal") + "</td></tr>" +
+      "<tr><td>NM<sub>L</sub> = V<sub>IL</sub> − V<sub>OL</sub></td><td><b>" + m.nmL.toFixed(1) + " V</b></td><td>" + (m.nmL >= 0 ? "LOW level is recognised, with margin" : "LOW level may not be recognised — fatal") + "</td></tr>" +
+      "<tr><td>DC fan-out (HIGH / LOW)</td><td><b>" + m.foH + " / " + m.foL + "</b></td><td>Usable fan-out " + m.foDC + ", limited by the " + m.limitState + " state</td></tr>" +
+      "<tr><td>Total load capacitance</td><td><b>" + m.cTot + " pF</b></td><td>" + fan.n + " × (" + l.cin + " pF input + 5 pF wiring)</td></tr>" +
+      "<tr><td>Propagation delay estimate</td><td><b>" + m.tpd.toFixed(1) + " ns</b></td><td>" + d.t0 + " ns at 15 pF plus " + m.delayAdd.toFixed(1) + " ns of loading</td></tr>";
+    fanSec.querySelector("#boF-verify").innerHTML =
+      "Load-time check: 74LS into 74LS fans out to <b>" + BO_FAN_V.lsFo + "</b>; 74HC into 74LS manages <b>" + BO_FAN_V.hcLsFo +
+      "</b> (LOW-state limited); 74LS into 74HC has NM<sub>H</sub> = <b>" + BO_FAN_V.lsHcNmH +
+      " V</b> and is incompatible at any count; 40 CMOS loads add <b>" + BO_FAN_V.hcDelay40 + " ns</b> of capacitive delay.";
+    const dis = !fan.answered;
+    fanSec.querySelectorAll("#boF-drvSeg button, #boF-loadSeg button, #boF-nSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBO(fanSec.querySelector("#boF-drvSeg"),
+    [{ v: "LS", label: "74LS driver" }, { v: "HC", label: "74HC driver" }, { v: "HCT", label: "74HCT driver" }], "HC",
+    v => { fan.drv = v; fanRender(); });
+  segBO(fanSec.querySelector("#boF-loadSeg"),
+    [{ v: "LS", label: "74LS loads" }, { v: "HC", label: "74HC loads" }, { v: "HCT", label: "74HCT loads" }], "LS",
+    v => { fan.load = v; fanRender(); });
+  segBO(fanSec.querySelector("#boF-nSeg"),
+    [1, 5, 10, 20, 40].map(n => ({ v: n, label: n + (n === 1 ? " load" : " loads") })), 10,
+    v => { fan.n = Number(v); fanRender(); });
+  askQuizBO(fanSec, "boF", [
+    { q: "Predict first: a 74LS output drives one 74HC input at 5 V. The currents are trivially small. Does it work?",
+      opts: ["Yes — CMOS inputs draw almost no current, so one load is nothing",
+             "No: the 74LS HIGH of 2.7 V never reaches the 3.5 V the HC input requires, so the noise margin is −0.8 V and the reading is undefined",
+             "Yes, but only at low clock speeds"],
+      a: 1, why: "Fan-out is the second check, not the first. NM_H = 2.7 − 3.5 = −0.8 V: the driver's guaranteed HIGH sits inside the receiver's undefined band. Some samples will read it as HIGH on the bench, which is worse than never working. The fixes are a pull-up resistor, or 74HCT loads whose inputs are specified at TTL levels (V_IH 2.0 V, margin +0.7 V)." },
+    { q: "Predict first: a 74HC output drives 20 74LS inputs. Which state breaks first, and at what count?",
+      opts: ["The HIGH state, at 10 loads",
+             "The LOW state, at 10 loads: sinking 20 × 0.4 mA = 8 mA exceeds the 4 mA I_OL budget, while HIGH needs only 20 × 20 µA",
+             "Neither — CMOS can drive any TTL load"],
+      a: 1, why: "TTL inputs are asymmetric: they source 0.4 mA out of the input in the LOW state but take only 20 µA in the HIGH state. The HC driver's LOW budget (4 mA) is exhausted at 10 loads while its HIGH budget (4 mA) would feed 200. Fan-out is the minimum over states, and the limiting state is a property of the pairing, not the driver alone." },
+    { q: "Predict first: 74HC driving 40 74HC inputs has a DC fan-out in the thousands. Is the connection therefore free?",
+      opts: ["Yes — with microamp inputs there is no practical limit",
+             "No: 40 loads add ~400 pF, and the delay derating costs roughly 19 ns here — the limit moved from current to capacitance and edge rate",
+             "No, because the 40 inputs draw 40 mA"],
+      a: 1, why: "CMOS fan-out is an AC problem. Each input is a small capacitor; forty of them plus wiring is ~400 pF against a datasheet test load of 15 pF, and the driver's output resistance charges that capacitance slowly. Nothing is over-current, everything is late. That is why bus drivers and buffers exist even in all-CMOS systems." }
+  ], fan, fanRender);
+  fanRender();
+
+  /* ============ 3) Clock-skew UI ============ */
+  const skw = { answered: false, period: 2000, skew: 0, path: "typical" };
+  const skwSec = cardBO("clockSkewCard", "dvfsCard");
+  skwSec.innerHTML =
+    '<span class="stage-tag">Computer Architecture · clock skew, setup and hold</span>' +
+    "<h2>Clock skew — the same picoseconds, borrowed and owed</h2>" +
+    '<p class="what">Two flip-flops on the same clock net do not see the edge at the same instant: routing delay makes the capture flop\'s clock arrive <b>skew</b> picoseconds after the launch flop\'s. Skew enters the two timing checks with <b>opposite signs</b>. For <b>setup</b>, a late capture clock is a gift: the data gets skew extra time to arrive, so setup slack is T + skew − (t<sub>cq</sub> + t<sub>pd</sub> + t<sub>setup</sub>). For <b>hold</b>, the same late clock is a debt: the capture flop holds its input window open skew longer, while the new data races in through the contamination delay, so hold slack is (t<sub>cq,min</sub> + t<sub>cd</sub>) − (skew + t<sub>hold</sub>) — and the <b>period T appears nowhere in it</b>. That is why hold violations survive every attempt to slow the clock and are fixed with delay buffers, never with frequency. Slide the skew both ways and watch one check heal as the other bleeds.</p>' +
+    '<div class="lab-row"><span style="font-size:13px">Clock period:</span><span class="seg" role="group" aria-label="Clock period" id="boS-perSeg"></span>' +
+    '<span style="font-size:13px">Data path:</span><span class="seg" role="group" aria-label="Data path delays" id="boS-pathSeg"></span></div>' +
+    '<div class="lab-row"><span style="font-size:13px">Clock skew (capture − launch):</span><span class="seg" role="group" aria-label="Clock skew in picoseconds" id="boS-skewSeg"></span></div>' +
+    '<div class="seq-state" id="boS-state" aria-live="polite"></div>' +
+    '<div class="bo-plot" id="boS-plot"></div>' +
+    '<div class="bk-wrap"><table class="bcx-pipe" id="boS-table" aria-label="Setup and hold slack at the chosen skew"></table></div>' +
+    '<div class="decimal-line" id="boS-verify" aria-live="polite"></div>' +
+    quizBlockBO("boS") +
+    '<details class="adv-only"><summary>Advanced — useful skew, jitter and why hold is checked at every corner</summary>' +
+    "<p>Skew is not always an accident: clock-scheduling tools deliberately insert <i>useful skew</i>, delaying the capture clock of a stage with setup slack to lend time to a starving neighbour — the budget is conserved, only redistributed, exactly as the two equations show. Working against the designer, jitter (edge uncertainty from supply noise and the PLL) is subtracted from both slacks as a guard band, which is why sign-off uses slack minus uncertainty, not slack alone. Hold deserves its reputation as the nastier check: it is a race within one edge pair, it gets <i>worse</i> on fast silicon at cold temperature and high voltage (the fast corner), while setup fails at the slow corner — so a chip can pass setup at sign-off and still ship with hold violations if the fast corner was modelled carelessly. The fixes mirror the equations: for hold, add contamination delay (buffers, longer routes, or hold-fixing cells with deliberate delay); for setup, shorten the path, pipeline it, or borrow skew from a neighbour that has slack to spare.</p></details>";
+  function skwRender() {
+    const m = boSkew(skw.period, skw.skew, skw.path);
+    const fmt = v => (v >= 0 ? "+" : "−") + Math.abs(v) + " ps";
+    skwSec.querySelector("#boS-state").innerHTML =
+      "Period <b>" + (m.periodPs / 1000) + " ns</b>, skew <b>" + (m.skewPs >= 0 ? "+" : "−") + Math.abs(m.skewPs) +
+      " ps</b>, " + BO_PATHS[m.pathKey].label.toLowerCase() + ": setup slack <b>" + fmt(m.setupSlack) + "</b> (" +
+      (m.setupOk ? "passes" : "<b>VIOLATED</b>") + "), hold slack <b>" + fmt(m.holdSlack) + "</b> (" +
+      (m.holdOk ? "passes" : "<b>VIOLATED</b>") + "). " +
+      (!m.setupOk && !m.holdOk ? "Both checks fail: this skew and period leave no legal window at all."
+        : !m.holdOk ? "The late capture clock bought setup time with hold margin, and the fast contamination path collects the debt."
+        : !m.setupOk ? "The early capture clock shortens the cycle the data sees; the path cannot arrive in time."
+        : m.skewPs > 0 ? "Positive skew is lending time to setup and taxing hold — both still legal here."
+        : m.skewPs < 0 ? "Negative skew taxes setup and pads hold — both still legal here."
+        : "Zero skew: the textbook case, both checks decided by the path alone.");
+    const W = 720, H = 252, x0 = 56, x1 = 700;
+    const tMax = m.captureEdge + 420;
+    const X = t => x0 + (t / tMax) * (x1 - x0);
+    const capX = X(m.captureEdge);
+    const clkPulse = e => "M" + X(e - 260) + " 58 L" + X(e) + " 58 L" + X(e) + " 34 L" + X(e + 300) + " 34 L" + X(e + 300) + " 58";
+    skwSec.querySelector("#boS-plot").innerHTML =
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Timing diagram: launch and capture clock edges separated by the skew, the data arrival window, and the setup and hold windows around the capture edge">' +
+      '<rect x="' + X(m.captureEdge - BO_TSETUP) + '" y="104" width="' + (capX - X(m.captureEdge - BO_TSETUP)).toFixed(1) + '" height="48" class="' + (m.setupOk ? "bo-win-ok" : "bo-win-bad") + '"/>' +
+      '<rect x="' + capX + '" y="104" width="' + (X(m.captureEdge + BO_THOLD) - capX).toFixed(1) + '" height="48" class="' + (m.holdOk ? "bo-win-ok" : "bo-win-bad") + '"/>' +
+      '<rect x="' + X(m.earliest) + '" y="104" width="' + (X(m.latest) - X(m.earliest)).toFixed(1) + '" height="48" class="bo-uncertain"/>' +
+      '<rect x="' + X(m.periodPs + m.earliest) + '" y="104" width="' + (X(m.latest) - X(m.earliest)).toFixed(1) + '" height="48" class="bo-uncertain"/>' +
+      '<path class="bo-clk" d="' + clkPulse(0) + " " + clkPulse(m.periodPs) + '"/>' +
+      '<path class="bo-clk" transform="translate(0,44)" d="' + clkPulse(m.skewPs) + " " + clkPulse(m.captureEdge) + '"/>' +
+      '<path class="bo-data" d="M' + X(0) + " 140 L" + X(m.earliest) + " 140 L" + X(m.latest) + " 112 L" + X(m.periodPs + m.earliest) + " 112 L" + X(m.periodPs + m.latest) + ' 140"/>' +
+      '<line x1="' + capX + '" y1="24" x2="' + capX + '" y2="196" class="bo-thresh"/>' +
+      '<text x="' + X(0) + '" y="20" font-size="13" fill="var(--ink)">launch edge</text>' +
+      '<text x="' + (capX - 40) + '" y="20" font-size="13" fill="var(--ink)">capture edge</text>' +
+      '<text x="2" y="48" font-size="13" fill="var(--ink)">CLK launch</text>' +
+      '<text x="2" y="92" font-size="13" fill="var(--ink)">CLK capture</text>' +
+      '<text x="2" y="132" font-size="13" fill="var(--ink)">DATA</text>' +
+      '<text x="' + X(m.captureEdge - BO_TSETUP) + '" y="172" font-size="12" fill="var(--ink)">setup window ' + BO_TSETUP + ' ps</text>' +
+      '<text x="' + capX + '" y="188" font-size="12" fill="var(--ink)">hold window ' + BO_THOLD + ' ps</text>' +
+      '<text x="' + X(0) + '" y="' + (H - 8) + '" font-size="13" fill="var(--ink)">0</text>' +
+      '<text x="' + (x1 - 90) + '" y="' + (H - 8) + '" font-size="13" fill="var(--ink)">time →</text></svg>';
+    skwSec.querySelector("#boS-table").innerHTML =
+      "<tr><th>Check</th><th>Equation</th><th>Slack</th><th>Verdict</th></tr>" +
+      "<tr><td>Setup</td><td>T + skew − (t<sub>cq</sub> " + BO_TCQ + " + t<sub>pd</sub> " + m.pd + " + t<sub>su</sub> " + BO_TSETUP + ")</td><td><b>" +
+      fmt(m.setupSlack) + "</b></td><td>" + (m.setupOk ? "✓ Passes" : "✗ Violated") + "</td></tr>" +
+      "<tr><td>Hold</td><td>(t<sub>cq,min</sub> " + BO_TCQMIN + " + t<sub>cd</sub> " + m.cd + ") − (skew + t<sub>hold</sub> " + BO_THOLD + ")</td><td><b>" +
+      fmt(m.holdSlack) + "</b></td><td>" + (m.holdOk ? "✓ Passes" : "✗ Violated") + "</td></tr>";
+    skwSec.querySelector("#boS-verify").innerHTML =
+      "Load-time check: nominal 2 ns / zero skew gives setup <b>+" + BO_SKW_V.nomSetup + " ps</b>, hold <b>+" + BO_SKW_V.nomHold +
+      " ps</b>; +500 ps skew on the fast path drives hold to <b>" + BO_SKW_V.posHold +
+      " ps</b>; −300 ps at 1 ns drives setup to <b>" + BO_SKW_V.negSetup +
+      " ps</b>; hold slack is identical at 1 ns and 4 ns periods.";
+    const dis = !skw.answered;
+    skwSec.querySelectorAll("#boS-perSeg button, #boS-pathSeg button, #boS-skewSeg button")
+      .forEach(b => { b.disabled = dis; });
+  }
+  segBO(skwSec.querySelector("#boS-perSeg"),
+    [{ v: 1000, label: "1 ns (1 GHz)" }, { v: 2000, label: "2 ns" }, { v: 4000, label: "4 ns" }], 2000,
+    v => { skw.period = Number(v); skwRender(); });
+  segBO(skwSec.querySelector("#boS-pathSeg"),
+    [{ v: "fast", label: "Fast" }, { v: "typical", label: "Typical" }, { v: "slow", label: "Slow" }], "typical",
+    v => { skw.path = v; skwRender(); });
+  segBO(skwSec.querySelector("#boS-skewSeg"),
+    [-300, -150, 0, 150, 300, 500].map(s => ({ v: s, label: (s > 0 ? "+" : s < 0 ? "−" : "±") + Math.abs(s) + " ps" })), 0,
+    v => { skw.skew = Number(v); skwRender(); });
+  askQuizBO(skwSec, "boS", [
+    { q: "Predict first: the capture clock arrives 300 ps late (positive skew). Which check gains, which loses, and by how much?",
+      opts: ["Setup gains 300 ps, hold loses 300 ps — the skew enters the two equations with opposite signs",
+             "Both gain: a later capture edge is more time for everything",
+             "Setup loses: the cycle effectively starts later"],
+      a: 0, why: "Setup slack contains +skew: the capture edge moving later is literally more time for the data to arrive. Hold slack contains −skew: the capture flop's hold window now extends further into the next data change. Nothing is created; 300 ps moved from one budget to the other, which is why deliberate useful skew is a zero-sum scheduling tool." },
+    { q: "Predict first: a design fails hold by 100 ps at 1 GHz. You halve the clock to 500 MHz. The hold slack becomes…",
+      opts: ["+900 ps — twice the period fixes any timing failure",
+             "Still −100 ps: hold slack has no period term, because launch and capture are the same edge pair",
+             "−50 ps: half the violation at half the speed"],
+      a: 1, why: "Hold compares the capture edge with the data launched by that same edge, one contamination delay later. Stretching the period moves the next launch edge too, and it never enters the equation. This is the classic trap: the chip fails at every frequency. The fix is delay in the data path — buffers or a longer route — not a slower clock." },
+    { q: "Predict first: with the fast path (contamination delay 60 ps) and +500 ps of skew, hold slack is −450 ps. The cheapest robust fix is…",
+      opts: ["Raise the supply voltage",
+             "Add delay buffers to the data path until t_cq,min + t_cd covers skew + t_hold with margin — accepting the small setup cost",
+             "Remove the capture flip-flop"],
+      a: 1, why: "Hold is repaired in the data path, not the clock. Padding the contamination delay raises hold slack picosecond for picosecond; the same padding also adds to the maximum delay, so setup slack falls by the same amount — check both after the fix. Voltage changes move every delay at once and are not a targeted repair." }
+  ], skw, skwRender);
+  skwRender();
+
+  /* ---- menu registration + counts ---- */
+  addMenuItemBO("Boards, Modulation & Projects", "eye-diagram-lab", {
+    key: "reset-supervisor-lab", label: "Reset supervisor — the chip that says when power is real",
+    hint: "Hold a processor in reset until the rail crosses 3.01 V plus a timeout, then brown the rail out and watch hysteresis decide whether the machine restarts",
+    search: "power on reset por brown-out brownout supervisor watchdog threshold hysteresis reset timeout max809 tps3839 rail voltage dip restart simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBO("resetSupervisorCard"); }
+  });
+  addMenuItemBO("Computer Organization", "circ-gatelab", {
+    key: "fanout-lab", label: "Fan-out — how many inputs can one output really drive?",
+    hint: "Compute DC fan-out state by state for 74LS, 74HC and 74HCT pairings, find the negative noise margin no load count can fix, and watch capacitance take over",
+    search: "fan-out fanout logic family ttl cmos 74ls 74hc 74hct noise margin vih vil voh vol iih iil ioh iol unit load capacitance derating simulator lab",
+    level: "intermediate", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBO("fanoutCard"); }
+  });
+  addMenuItemBO("Computer Architecture", "riscv-pipe", {
+    key: "clock-skew-lab", label: "Clock skew — the same picoseconds, borrowed and owed",
+    hint: "Slide clock skew between two flip-flops and watch setup slack gain exactly what hold slack loses — then try fixing a hold violation by slowing the clock",
+    search: "clock skew setup hold time violation slack contamination delay clock to q useful skew jitter timing closure flip flop picoseconds simulator lab",
+    level: "advanced", go: () => { setTopArea("circuits"); syncRail("circuits"); jumpBO("clockSkewCard"); }
+  });
+  (function rebuildCountsBO() {
+    const RJ = window.__uxRoundJ; if (!RJ) return;
+    const groups = RJ.menuGroups(); const counts = {}; let total = 0;
+    groups.forEach(g => {
+      counts[g.name] = g.items.length; total += g.items.length;
+      const c = g.header.querySelector(".mi-count"); if (c) c.textContent = g.items.length;
+    });
+    window.LAB_MENU = { groups: groups.map(g => ({ name: g.name, items: g.items.map(b => { const l = b.querySelector(".mi-label"); return l ? l.textContent : ""; }) })), count: total };
+    window.LAB_MODULES = { modules: groups.map(g => ({ name: g.name, count: g.items.length })), total };
+    RJ.buildRailAndList(counts);
+    RJ.buildGallery();
+    ["boards", "arch", "os", "org"].forEach(id => {
+      const h = document.querySelector("#module-" + id + " .mh-count");
+      if (!h) return;
+      const name = { boards: "Boards, Modulation & Projects", arch: "Computer Architecture", os: "Operating Systems", org: "Computer Organization" }[id];
+      if (counts[name]) h.textContent = counts[name] + " items";
+    });
+    window.__countsBO = { total, counts };
+  })();
+  try {
+    window.__resetCheck = BO_RST_V;
+    window.__fanoutCheck = BO_FAN_V;
+    window.__skewCheck = BO_SKW_V;
+  } catch (e) { /* checks already ran inline */ }
+  window.__roundBOSelfTest = {
+    reset: BO_RST_V, fanout: BO_FAN_V, skew: BO_SKW_V,
+    counts: window.__countsBO,
+    pass: BO_RST_V.pass && BO_FAN_V.pass && BO_SKW_V.pass &&
+      !!$BO("resetSupervisorCard") && !!$BO("fanoutCard") && !!$BO("clockSkewCard") &&
+      !!document.querySelector('#menuList .menu-item[data-key="reset-supervisor-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="fanout-lab"]') &&
+      !!document.querySelector('#menuList .menu-item[data-key="clock-skew-lab"]')
+  };
+
+})();
+</script>
